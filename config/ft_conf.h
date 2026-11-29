@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Names a setting can't have (ft_conf.py's RESERVED): bash's read-only ones, and the ones that
  * change how the session's shell runs; every BASH_* name too. */
@@ -208,7 +209,18 @@ static inline const char *ft_conf_path(char *buf, size_t n)
     return buf;
 }
 
-/* FH_<key> from the environment, else framehands/config's key, into out: 1, or 0 when neither is set. */
+/* Runtime override shared by the dashboard's preview session and FrameHands services. */
+static inline const char *ft_conf_preview_path(char *buf, size_t n)
+{
+    const char *run = getenv("XDG_RUNTIME_DIR");
+    if (run && *run)
+        snprintf(buf, n, "%s/framehands/advanced-preview", run);
+    else
+        snprintf(buf, n, "/run/user/%lu/framehands/advanced-preview", (unsigned long)getuid());
+    return buf;
+}
+
+/* FH_<key> from the environment, then the live preview, then framehands/config. */
 static inline int ft_conf_setting(const char *key, char *out, size_t n)
 {
     char env[128], path[1024];
@@ -218,7 +230,8 @@ static inline int ft_conf_setting(const char *key, char *out, size_t n)
         snprintf(out, n, "%s", v);
         return 1;
     }
-    return ft_conf_get(ft_conf_path(path, sizeof(path)), key, out, n);
+    return ft_conf_get(ft_conf_preview_path(path, sizeof(path)), key, out, n) ||
+           ft_conf_get(ft_conf_path(path, sizeof(path)), key, out, n);
 }
 
 /* text as a number: [+-]digits[.digits][e[+-]digits], finite. 1 and *out, or 0 (garbage, hex,
@@ -304,11 +317,19 @@ inline std::map<std::string, std::string> ReadWarning(const std::string &path, c
 // bad line is warned on stderr and left out.
 inline std::map<std::string, std::string> Read(const std::string &path = Path()) { return ReadWarning(path, nullptr); }
 
-// FH_<name> from the environment, else the file's name, else def.
+inline std::string PreviewPath()
+{
+    char buf[1024];
+    return ft_conf_preview_path(buf, sizeof(buf));
+}
+
+// FH_<name> from the environment, then the preview, then the saved file, then def.
 inline std::string Setting(const char *name, const char *def)
 {
     const std::string env = std::string("FH_") + name;
     if (const char *v = std::getenv(env.c_str())) return v;
+    const auto preview = ReadWarning(PreviewPath(), name);
+    if (const auto it = preview.find(name); it != preview.end()) return it->second;
     const auto conf = ReadWarning(Path(), name);   // only name's bad lines: callers ask for many
     const auto it = conf.find(name);
     return it == conf.end() ? def : it->second;

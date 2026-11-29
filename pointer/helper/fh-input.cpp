@@ -407,7 +407,7 @@ int main() {
     HandAim aim;
     EyeGazeInput eyeInput;
     GazeAim gazeAim;
-    std::optional<bool> reportedEyeAim;
+    bool reportedEyeAim = false, eyeAimWasReported = false;
     GazeClick gazeClick;
     pointer_pose::TwoFistMenuGesture menuGesture;
     bool twoFistMenu = framehands::TwoFistMenuEnabled();
@@ -416,6 +416,7 @@ int main() {
     Controller controllers[vr::k_unMaxTrackedDeviceCount]{};
     bool floatPointer = handcut::Setting("HANDS_FLOATING_POINTER", "1") != "0";
     InteractionMode mode = ReadInteractionMode();
+    auto gazeSource = framehands::ReadGazeSource();
     bool touchOn = mode == InteractionMode::Touch;
     bool touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
     bool debug = handcut::Setting("DEBUG", "0") == "1";
@@ -568,6 +569,12 @@ int main() {
             touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
             debug = handcut::Setting("DEBUG", "0") == "1";
             smoothness = pointerSmoothness();
+            const auto source = framehands::ReadGazeSource();
+            if (source != gazeSource) {
+                gazeSource = source;
+                gazeAim.Reset();
+                eyeAimWasReported = false;
+            }
         }
         if ((touchOn || mode == InteractionMode::Gaze) && now >= nextOverlayScan) {
             overlayKeys = PointerOverlayKeys();
@@ -649,11 +656,13 @@ int main() {
                 stopGaze();
                 continue;
             }
-            const auto live = gazeAim.Step(*head, eyeInput.Read(*head), now);
-            if (!reportedEyeAim || *reportedEyeAim != gazeAim.UsingEyes()) {
+            const bool eyes = gazeSource == framehands::GazeSource::Eyes;
+            const auto live = eyes ? gazeAim.Step(*head, eyeInput.Read(*head), now) : *head;
+            if (eyes && (!eyeAimWasReported || reportedEyeAim != gazeAim.UsingEyes())) {
+                eyeAimWasReported = true;
                 reportedEyeAim = gazeAim.UsingEyes();
                 std::fprintf(stderr, "fh-input: Gaze Assisted using %s\n",
-                             *reportedEyeAim ? "SteamVR eye tracking" : "head aim (eye gaze unavailable)");
+                             reportedEyeAim ? "SteamVR eye tracking" : "head aim (eye gaze unavailable)");
             }
             GazeHand pinch[2]{};
             for (int s = 0; s < 2; ++s) {

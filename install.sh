@@ -130,6 +130,9 @@ if [[ -d $source_dir/pointer/actions ]]; then cp -a "$source_dir/pointer/actions
 cp -a "$source_dir/pointer/driver/fh_pointer/". "$stage/pointer/driver/fh_pointer/"
 cp -a "$source_dir/pointer/build/driver_fh_pointer.so" "$stage/pointer/driver/fh_pointer/bin/linuxarm64/"
 cp -a "$source_dir/config/default.conf" "$stage/config/"
+if [[ -f $source_dir/config/advanced-options.tsv ]]; then
+  cp -a "$source_dir/config/advanced-options.tsv" "$stage/config/"
+fi
 cp -a "$source_dir/services/". "$stage/services/"
 cp -a "$source_dir/framehands" "$stage/framehands"
 cp -a "$source_dir/scripts/framehands-updater.py" "$stage/scripts/"

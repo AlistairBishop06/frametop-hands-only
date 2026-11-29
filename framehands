@@ -4,15 +4,18 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = Path.home() / ".config/framehands/config"
-RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{getattr(os, 'getuid', lambda: 0)()}")) / "framehands"
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{getattr(os, 'getuid', lambda: 0)()}") / "framehands"
 UNITS = ("framehands-camd.service", "framehands-track.service", "framehands-view.service", "framehands-input.service")
 DASHBOARD_UNIT = "framehands-dashboard.service"
 WATCHDOG_UNIT = "framehands-watchdog.service"
@@ -21,26 +24,49 @@ GAME_PAUSE = RUN / "game-paused"
 INTERACTION_MODES = ("aim", "touch", "gaze")
 
 
-def config():
+def read_config(path):
     data = {}
-    if CONFIG.exists():
-        for line in CONFIG.read_text().splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                data[key] = value.strip().strip("'\"")
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return data
+    for line in lines:
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            data[key] = value.strip().strip("'\"")
     return data
 
 
-def set_config(key, value):
+def config():
+    return read_config(CONFIG) | read_config(RUN / "advanced-preview")
+
+
+def write_atomic(path, text):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def set_configs(values):
+    import fcntl
+
     CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lines = CONFIG.read_text().splitlines() if CONFIG.exists() else []
-    lines = [line for line in lines if not line.startswith(key + "=")]
-    lines.append(f"{key}={value}")
-    temp = CONFIG.with_suffix(".tmp")
-    temp.write_text("\n".join(lines) + "\n")
-    temp.chmod(0o600)
-    temp.replace(CONFIG)
+    with CONFIG.with_name("config.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lines = CONFIG.read_text().splitlines() if CONFIG.exists() else []
+        lines = [line for line in lines if line.lstrip().partition("=")[0] not in values]
+        lines.extend(f"{key}={value}" for key, value in values.items())
+        write_atomic(CONFIG, "\n".join(lines) + "\n")
+
+
+def set_config(key, value):
+    set_configs({key: value})
 
 
 def ctl(*args, check=False):
@@ -99,6 +125,144 @@ def sync_input_service():
         ctl("stop", UNITS[3], check=True)
     elif config().get("AUTO_START", "1") != "0" and active("steamvr.service") and not GAME_PAUSE.exists():
         ctl("start", UNITS[3], check=True)
+
+
+def advanced_options():
+    defaults = read_config(ROOT / "config/default.conf")
+    options = {}
+    for line in (ROOT / "config/advanced-options.tsv").read_text().splitlines():
+        if line and not line.startswith("#"):
+            _, key, _, default, kind, services = line.split("\t")
+            options[key] = (defaults.get(key, default), kind, services.split(","))
+    return options
+
+
+def advanced_value(key, value, kind):
+    if len(value.encode()) > 512 or any(ord(ch) < 32 for ch in value):
+        raise RuntimeError(f"{key}: enter a single line of up to 512 bytes")
+    if "|" in kind and value not in kind.split("|"):
+        raise RuntimeError(f"{key}: choose one of {kind.replace('|', ', ')}")
+    if ":" in kind:
+        low, high = map(float, kind.split(":"))
+        decimal = re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value)
+        valid = decimal and low <= float(value) <= high
+        if not valid:
+            raise RuntimeError(f"{key}: enter a number from {low:g} to {high:g}")
+    if kind == "cores" and not re.fullmatch(r"[0-7](?:,[0-7]){0,7}", value):
+        raise RuntimeError("Enter Steam Frame core numbers 0 to 7 separated by commas")
+    if kind == "directory" and value:
+        path = Path(value)
+        if not path.is_absolute() or not all((path / name).is_file() for name in
+                                            ("palm.ncnn.param", "palm.ncnn.bin", "hand.ncnn.param", "hand.ncnn.bin")):
+            raise RuntimeError("Enter the full path to a directory with palm and hand NCNN models")
+    if kind == "model" and value not in ("latest", "stock"):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value) or not (
+                ROOT / "hands/models/versions" / value / "hand.ncnn.bin").is_file():
+            raise RuntimeError("Enter latest, stock, or the name of an installed model version")
+    return value
+
+
+def advanced_assignments(values):
+    return {key: "'" + value.replace("'", "'\"'\"'") + "'" for key, value in values.items()}
+
+
+def refresh_advanced_services(changed, options):
+    impacts = {service for key in changed for service in options[key][2]} - {"-"}
+    if not impacts or not active("steamvr.service"):
+        return
+    if "watchdog" in impacts:
+        recover = config().get("AUTO_RECOVER", "1") != "0"
+        wanted = config().get("AUTO_START", "1") != "0" and bool(selected())
+        ctl("start" if recover and wanted else "stop", WATCHDOG_UNIT, check=True)
+    services = tuple(unit for name, unit in zip(("camd", "track", "view"), UNITS) if name in impacts)
+    if services and not GAME_PAUSE.exists():
+        ctl("try-restart", *services, check=True)
+
+
+def advanced_session():
+    """Preview config through a private dashboard connection. EOF discards the draft."""
+    import fcntl
+
+    options = advanced_options()
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (RUN / "advanced.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        preview = RUN / "advanced-preview"
+        draft = {}
+
+        def publish(values):
+            if values:
+                write_atomic(preview, "".join(f"{key}={value}\n" for key, value in advanced_assignments(values).items()))
+            else:
+                preview.unlink(missing_ok=True)
+
+        def apply(values):
+            nonlocal draft
+            changed = {key for key in draft.keys() | values.keys() if draft.get(key) != values.get(key)}
+            if not changed:
+                return
+            previous = draft
+            publish(values)
+            draft = values
+            try:
+                refresh_advanced_services(changed, options)
+            except (OSError, subprocess.CalledProcessError, RuntimeError):
+                publish(previous)
+                draft = previous
+                refresh_advanced_services(changed, options)
+                raise
+
+        def reply(value):
+            print(value.replace("\r", " ").replace("\n", " "), flush=True)
+
+        def terminate(_signal, _frame):
+            raise SystemExit(0)
+
+        signal.signal(signal.SIGTERM, terminate)
+        preview.unlink(missing_ok=True)
+        try:
+            reply("ok")
+            for line in sys.stdin:
+                command, *parts = line.rstrip("\n").split("\t")
+                try:
+                    if command == "preview" and len(parts) == 2 and parts[0] in options:
+                        key, value = parts
+                        default, kind, _ = options[key]
+                        updated = dict(draft)
+                        if advanced_value(key, value, kind) == read_config(CONFIG).get(key, default):
+                            updated.pop(key, None)
+                        else:
+                            updated[key] = value
+                        apply(updated)
+                    elif command == "reset":
+                        saved = read_config(CONFIG)
+                        apply({key: default for key, (default, _, _) in options.items()
+                               if saved.get(key, default) != default})
+                    elif command == "save":
+                        if draft:
+                            if "AUTO_RECOVER" in draft:
+                                cfg = config()
+                                was_enabled = enabled(WATCHDOG_UNIT)
+                                recover = cfg.get("AUTO_RECOVER") == "1" and bool(selected()) and cfg.get("AUTO_START", "1") != "0"
+                                ctl("enable" if recover else "disable", WATCHDOG_UNIT, check=True)
+                            try:
+                                set_configs(advanced_assignments(draft))
+                            except OSError:
+                                if "AUTO_RECOVER" in draft:
+                                    ctl("enable" if was_enabled else "disable", WATCHDOG_UNIT)
+                                raise
+                        publish({})
+                        draft = {}
+                    elif command == "cancel":
+                        apply({})
+                    else:
+                        raise RuntimeError("Unknown preview command")
+                    reply("ok")
+                except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
+                    reply("error\t" + (getattr(exc, "stderr", None) or str(exc)).strip()[:120])
+        finally:
+            publish({})
+            refresh_advanced_services(draft, options)
 
 
 def shared(path, magic, size):
@@ -235,7 +399,7 @@ def watchdog():
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="framehands")
     parser.add_argument("command", choices=("start", "stop", "restart", "status", "enable", "disable",
-                                            "gestures", "two-fist-menu", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
+                                            "gestures", "two-fist-menu", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "gaze-source", "advanced-session", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
     parser.add_argument("value", nargs="?", help="value for interaction-mode, smoothness, colour, or update-channel")
     args = parser.parse_args(argv)
     cmd = args.command
@@ -301,6 +465,12 @@ def main(argv=None):
                 print("Interaction mode:", args.value)
             else:
                 print("Direct touch:", "on" if touch_on else "off")
+        elif cmd == "gaze-source":
+            if args.value not in ("eyes", "head"):
+                raise RuntimeError("usage: framehands gaze-source eyes|head")
+            set_config("HANDS_GAZE_SOURCE", args.value)
+        elif cmd == "advanced-session":
+            return advanced_session()
         elif cmd == "two-fist-menu":
             if args.value not in ("on", "off"):
                 raise RuntimeError("usage: framehands two-fist-menu on|off")

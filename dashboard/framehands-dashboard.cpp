@@ -4,6 +4,7 @@
 #include <openvr.h>
 #include "../config/hand_calibration.h"
 #include "../config/interaction_mode.h"
+#include "advanced_options.h"
 #include "game_scene.h"
 #include <algorithm>
 #include <array>
@@ -30,6 +31,8 @@
 
 namespace {
 using framehands::InteractionMode;
+using framehands::GazeSource;
+using framehands::ReadGazeSource;
 using framehands::ReadInteractionMode;
 using framehands::TwoFistMenuEnabled;
 constexpr int W = 1280, H = 1580;
@@ -42,6 +45,13 @@ constexpr Box kClose{1144, 56, 1224, 136};
 constexpr Box kTracking{56, 184, 1224, 376};
 constexpr Box kCalibration{886, 395, 1224, 449};
 constexpr Box kGestures{662, 395, 870, 449};
+constexpr Box kAdvanced{374, 395, 646, 449};
+constexpr Box kAdvancedReset{56, 1442, 422, 1522};
+constexpr Box kAdvancedCancel{740, 1442, 956, 1522};
+constexpr Box kAdvancedSave{972, 1442, 1224, 1522};
+constexpr Box kGazeField{768, 572, 1192, 612};
+constexpr Box kGazeHead{768, 616, 1192, 670};
+constexpr Box kGazeEyes{768, 670, 1192, 724};
 constexpr Box kTwoFistMenu{56, 190, 1224, 355};
 constexpr Box kCalibrationStart{88, 660, 550, 740};
 constexpr Box kCalibrationReset{624, 660, 1192, 740};
@@ -356,6 +366,64 @@ struct CalibrationPanel {
 } calibration;
 
 bool gesturesOpen = false, twoFistMenu = false;
+bool gazeDropdown = false;
+GazeSource gazeSource = GazeSource::Eyes;
+AdvancedOptions advanced;
+
+Box AdvancedTabBox(size_t tab) {
+    const int x = 56 + int(tab) * 235;
+    return {x, 171, x + 228, 233};
+}
+
+Box AdvancedValueBox(size_t row) {
+    const int y = 253 + int(row) * 124;
+    return {677, y + 24, 1192, y + 88};
+}
+
+void PaintAdvanced() {
+    const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197}, button{39,49,55};
+    TextAt(56, 49, "Advanced Options", 46, ink);
+    TextAt(56, 113, "Changes preview immediately. Some settings briefly reload hand tracking.", 25, muted);
+    RoundRect(kClose, 20, button);
+    TextAt(1172, 65, "x", 48, ink);
+    for (size_t i = 0; i < advanced.tabs.size(); ++i) {
+        const Box box = AdvancedTabBox(i);
+        RoundRect(box, 16, i == advanced.tab ? RGB{49,78,74} : button);
+        TextAt(box.x0 + 21, box.y0 + 16, advanced.tabs[i], 27, i == advanced.tab ? teal : ink);
+    }
+    const auto rows = advanced.Rows();
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const auto &option = *rows[i];
+        const auto box = AdvancedValueBox(i);
+        const auto choices = option.Choices();
+        RoundRect({56, box.y0 - 24, 1224, box.y1 + 23}, 18, {26,34,39});
+        TextAt(84, box.y0 + 13, option.label, 27, ink);
+        RoundRect(box, 14, button);
+        std::string value = advanced.Value(option);
+        if (value.empty()) value = "Default";
+        if (choices.size() == 2 && (value == "0" || value == "1")) value = value == "1" ? "On" : "Off";
+        if (value.size() > 30) value = value.substr(0, 27) + "...";
+        if (choices.empty()) {
+            TextAt(box.x0 + 22, box.y0 + 14, value, 26, teal);
+            TextAt(box.x1 - 67, box.y0 + 14, "Edit", 24, ink);
+        } else {
+            Rect(box.x0 + 65, box.y0 + 12, box.x0 + 66, box.y1 - 12, {71,86,93});
+            Rect(box.x1 - 65, box.y0 + 12, box.x1 - 64, box.y1 - 12, {71,86,93});
+            TextAt(box.x0 + 22, box.y0 + 13, "<", 26, ink);
+            TextAt(box.x1 - 42, box.y0 + 13, ">", 26, ink);
+            TextAt(box.x0 + 87, box.y0 + 14, value, 26, teal);
+        }
+    }
+    const std::string status = !advanced.pending.empty() ? "Applying settings..." :
+        !advanced.error.empty() ? advanced.error : advanced.savedMessage;
+    TextAt(56, 1393, status.substr(0, 97), 23, advanced.error.empty() ? muted : RGB{244,190,105});
+    RoundRect(kAdvancedReset, 16, button);
+    RoundRect(kAdvancedCancel, 16, button);
+    RoundRect(kAdvancedSave, 16, advanced.Connected() && advanced.pending.empty() ? RGB{49,78,74} : button);
+    TextAt(82, 1462, "Reset to Default", 28, ink);
+    TextAt(799, 1462, "Cancel", 28, ink);
+    TextAt(1050, 1462, "Save", 28, teal);
+}
 
 void PaintGestures() {
     const RGB ink{241,245,245}, muted{171,185,189};
@@ -435,6 +503,10 @@ void PaintCalibration(bool tracking) {
 void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int smoothness, bool busy, bool failed) {
     const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
     Rect(0, 0, W, H, {17,21,23});
+    if (advanced.open) {
+        PaintAdvanced();
+        return;
+    }
     if (calibration.open) {
         PaintCalibration(enabled && !GamePaused());
         return;
@@ -465,6 +537,8 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
     Toggle(1044, 240, enabled);
 
     TextAt(56, 408, "Interaction", 26, muted);
+    RoundRect(kAdvanced, 14, {39,49,55});
+    TextAt(410, 407, "Advanced Options", 25, ink);
     RoundRect(kGestures, 14, {39,49,55});
     TextAt(711, 407, "Gestures", 25, ink);
     RoundRect(kCalibration, 14, {39,49,55});
@@ -477,8 +551,12 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
     TextAt(88, 524, "Show the hand overlay.", 22, muted);
     Toggle(1048, 473, visuals);
     TextAt(88, 576, "Interaction Mode", 28, ink);
-    if (mode == InteractionMode::Gaze)
-        TextAt(430, 581, "Look at a target and pinch to click.", 22, muted);
+    if (mode == InteractionMode::Gaze) {
+        RoundRect(kGazeField, 10, {39,49,55});
+        TextAt(786, 578, gazeSource == GazeSource::Head ? "Gaze source: Headset centre" :
+                                                        "Gaze source: Eye tracking", 23, ink);
+        TextAt(1163, 578, gazeDropdown ? "^" : "v", 22, teal);
+    }
     for (const auto &option : kInteractionOptions) {
         const bool selected = mode == option.mode;
         RoundRect(option.box, 12, selected ? RGB{49,78,74} : RGB{39,49,55});
@@ -535,6 +613,13 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
     RoundRect(kUpdate, 16, {82,120,111});
     RoundRect({846,1427,1190,1499}, 14, {44,73,69});
     TextAt(available ? 954 : 895, 1447, available ? "Download" : "Check for Updates", 26, ink);
+    if (mode == InteractionMode::Gaze && gazeDropdown) {
+        RoundRect({763, 613, 1197, 729}, 14, {13,24,27});
+        RoundRect(kGazeHead, 10, gazeSource == GazeSource::Head ? RGB{49,78,74} : RGB{39,49,55});
+        RoundRect(kGazeEyes, 10, gazeSource == GazeSource::Eyes ? RGB{49,78,74} : RGB{39,49,55});
+        TextAt(791, 628, "Headset centre", 25, ink);
+        TextAt(791, 682, "Eye tracking", 25, ink);
+    }
 }
 int SmoothnessAt(float x) {
     return std::clamp(int(std::lround((x - kSliderLeft) * 100.0f / (kSliderRight-kSliderLeft))), 0, 100);
@@ -648,6 +733,7 @@ int main(int argc, char **argv) {
 
     bool enabled = Enabled(), visuals = VisualsEnabled();
     InteractionMode mode = ReadInteractionMode();
+    gazeSource = ReadGazeSource();
     twoFistMenu = TwoFistMenuEnabled();
     bool gamePause = GamePauseEnabled(), pausedState = GamePaused(), busy = false, failed = false;
     int smoothness = Smoothness();
@@ -670,13 +756,30 @@ int main(int argc, char **argv) {
         automaticUpdateStatus = false;
         if (updateStatus != "RESTART HEADSET") updateStatus = "CHECK FOR UPDATES";
     };
-    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+    auto redraw = [&] {
+        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
+        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+    };
+    redraw();
     // Opening FrameHands from + selects this panel immediately.
     vr::VROverlay()->ShowDashboard("framehands.dashboard");
     bool running = true;
     bool wasActive = false;
-    auto passwordEvent = [&](uint32_t type) {
+    auto keyboardEvent = [&](uint32_t type) {
+        if (!advanced.editing.empty()) {
+            if (type == vr::VREvent_KeyboardDone) {
+                char value[513]{};
+                const auto length = vr::VROverlay()->GetKeyboardText(value, sizeof value);
+                value[sizeof value - 1] = 0;
+                if (length <= sizeof value && !std::strpbrk(value, "\r\n\t"))
+                    advanced.Send("preview", "\t" + advanced.editing + "\t" + value);
+                else
+                    advanced.error = "Enter a single line of up to 512 characters.";
+            }
+            advanced.editing.clear();
+            redraw();
+            return;
+        }
         if (!awaitingPassword) return;
         if (type == vr::VREvent_KeyboardClosed || type == vr::VREvent_KeyboardClosed_Global) {
             awaitingPassword = false;
@@ -735,7 +838,7 @@ int main(int argc, char **argv) {
             if (event.eventType == vr::VREvent_KeyboardDone ||
                 event.eventType == vr::VREvent_KeyboardClosed ||
                 event.eventType == vr::VREvent_KeyboardClosed_Global) {
-                passwordEvent(event.eventType);
+                keyboardEvent(event.eventType);
                 continue;
             }
             if (event.eventType == vr::VREvent_OverlayClosed ||
@@ -775,6 +878,42 @@ int main(int argc, char **argv) {
             if (event.eventType == vr::VREvent_MouseButtonDown && !busy) {
                 const float x = event.data.mouse.x;
                 const float y = H - event.data.mouse.y; // GL mouse coordinates are bottom-left.
+                if (advanced.open) {
+                    if (!advanced.pending.empty() || !advanced.editing.empty()) continue;
+                    if (kClose.Contains(x, y) || kAdvancedCancel.Contains(x, y)) advanced.Cancel();
+                    else if (kAdvancedReset.Contains(x, y)) advanced.Send("reset");
+                    else if (kAdvancedSave.Contains(x, y)) advanced.Send("save");
+                    else {
+                        for (size_t i = 0; i < advanced.tabs.size(); ++i)
+                            if (AdvancedTabBox(i).Contains(x, y)) advanced.tab = i;
+                        const auto rows = advanced.Rows();
+                        for (size_t i = 0; i < rows.size() && advanced.Connected(); ++i) {
+                            const Box box = AdvancedValueBox(i);
+                            if (!box.Contains(x, y)) continue;
+                            const auto &option = *rows[i];
+                            const auto value = advanced.Value(option);
+                            const auto choices = option.Choices();
+                            if (choices.empty()) {
+                                const auto shown = vr::VROverlay()->ShowKeyboardForOverlay(
+                                    mainOverlay, vr::k_EGamepadTextInputModeNormal, vr::k_EGamepadTextInputLineModeSingleLine,
+                                    vr::KeyboardFlag_Modal, option.label.c_str(), 512, value.c_str(), 0);
+                                if (shown == vr::VROverlayError_None) advanced.editing = option.key;
+                                else advanced.error = "Could not open the keyboard.";
+                            } else {
+                                const auto current = std::find(choices.begin(), choices.end(), value);
+                                const int size = int(choices.size());
+                                const int index = current == choices.end() ? 0 : int(current - choices.begin());
+                                const int step = x < box.x0 + 65 ? -1 : x >= box.x1 - 65 ? 1 : 0;
+                                if (step || size == 2)
+                                    advanced.Send("preview", "\t" + option.key + "\t" +
+                                        choices[(index + size + (step ? step : 1)) % size]);
+                            }
+                            break;
+                        }
+                    }
+                    redraw();
+                    continue;
+                }
                 if (gesturesOpen || (!calibration.open && kGestures.Contains(x, y))) {
                     if (!gesturesOpen) gesturesOpen = true;
                     else if (kClose.Contains(x, y)) gesturesOpen = false;
@@ -802,6 +941,30 @@ int main(int argc, char **argv) {
                                enabled && !GamePaused() && calibration.HasProfile()) calibration.Start("reset");
                     Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
                     vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    continue;
+                }
+                if (kAdvanced.Contains(x, y) && advanced.StartingAllowed() && !awaitingPassword) {
+                    gazeDropdown = false;
+                    advanced.Open(AppRoot(), Cli().string());
+                    redraw();
+                    continue;
+                }
+                if (mode == InteractionMode::Gaze && (gazeDropdown || kGazeField.Contains(x, y))) {
+                    if (gazeDropdown && (kGazeHead.Contains(x, y) || kGazeEyes.Contains(x, y))) {
+                        const bool head = kGazeHead.Contains(x, y);
+                        if (head != (gazeSource == GazeSource::Head)) {
+                            child = fork();
+                            if (child == 0) {
+                                const std::string cli = Cli().string();
+                                execl(cli.c_str(), cli.c_str(), "gaze-source", head ? "head" : "eyes", (char *)nullptr);
+                                _exit(127);
+                            }
+                            busy = child > 0;
+                            failed = child < 0;
+                        }
+                    }
+                    gazeDropdown = !gazeDropdown;
+                    redraw();
                     continue;
                 }
                 if (kClose.Contains(x, y)) {
@@ -936,12 +1099,13 @@ int main(int argc, char **argv) {
         while (vr::VRSystem()->PollNextEvent(&event, sizeof event)) {
             if (event.eventType == vr::VREvent_KeyboardDone ||
                 event.eventType == vr::VREvent_KeyboardClosed ||
-                event.eventType == vr::VREvent_KeyboardClosed_Global) passwordEvent(event.eventType);
+                event.eventType == vr::VREvent_KeyboardClosed_Global) keyboardEvent(event.eventType);
             if (event.eventType == vr::VREvent_Quit ||
                 event.eventType == vr::VREvent_OverlayClosed) running = false;
         }
         if (vr::VROverlay()->IsActiveDashboardOverlay(mainOverlay)) wasActive = true;
         if (!running) break;
+        if (advanced.Poll()) redraw();
         if (child > 0) {
             int status = 0;
             const pid_t done = waitpid(child, &status, WNOHANG);
@@ -956,6 +1120,8 @@ int main(int argc, char **argv) {
                 enabled = Enabled();
                 visuals = VisualsEnabled();
                 mode = ReadInteractionMode();
+                gazeSource = ReadGazeSource();
+                if (mode != InteractionMode::Gaze) gazeDropdown = false;
                 twoFistMenu = TwoFistMenuEnabled();
                 gamePause = GamePauseEnabled();
                 pausedState = GamePaused();
@@ -970,6 +1136,7 @@ int main(int argc, char **argv) {
             next = std::chrono::steady_clock::now() + std::chrono::milliseconds(800);
             const bool current = Enabled(), currentVisuals = VisualsEnabled();
             const auto currentMode = ReadInteractionMode();
+            const auto currentSource = ReadGazeSource();
             const bool currentTwoFistMenu = TwoFistMenuEnabled();
             const bool currentGamePause = GamePauseEnabled(), currentPaused = GamePaused();
             const int currentSmooth = Smoothness();
@@ -977,10 +1144,13 @@ int main(int argc, char **argv) {
             const std::string currentChannel = UpdateChannel();
             const bool calibrationChanged = calibration.open && calibration.Refresh();
             if (!sliding && (calibrationChanged || current != enabled || currentVisuals != visuals || currentMode != mode ||
+                             currentSource != gazeSource ||
                              currentTwoFistMenu != twoFistMenu ||
                              currentGamePause != gamePause || currentPaused != pausedState || currentSmooth != smoothness ||
                              currentColour != handColour || currentChannel != updateChannel)) {
                 enabled = current; visuals = currentVisuals; mode = currentMode;
+                gazeSource = currentSource;
+                if (mode != InteractionMode::Gaze) gazeDropdown = false;
                 twoFistMenu = currentTwoFistMenu;
                 gamePause = currentGamePause; pausedState = currentPaused; smoothness = currentSmooth;
                 handColour = currentColour;

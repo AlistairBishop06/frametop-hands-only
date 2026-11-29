@@ -1,0 +1,38 @@
+# Tab, key, label, default if absent from default.conf, input, services to reload
+Pointer	HANDS_FLOATING_POINTER	Pointer on floating windows	1	1|0	-
+Pointer	HANDS_PINCH_BEGIN	Pinch start distance (m)	0.025	.012:.035	track
+Pointer	HANDS_PINCH_END	Pinch release distance (m)	0.045	.025:.08	track
+Pointer	HANDS_PINCH_DIP	Detect quick pinch taps	0	0|1	track
+Pointer	HANDS_PINCH_FIST_CURL	Pinch fist guard (curl)	1.2	0:3.2	track
+Pointer	HANDS_PINCH_DRAG_OPEN	Drag release distance (m)	0.065	.03:.12	track
+Pointer	HANDS_PINCH_DRAG_OPEN_S	Drag release delay (s)	0.2	0:1	track
+Pointer	HANDS_GRIP_TAKEOVER_S	Grip takeover window (s)	0.1	0:1	track
+Pointer	HANDS_TOUCH_OVERLAY_KEYS	Extra Direct Touch overlay keys		text	-
+Tracking	PERFORMANCE	Performance preset	balanced	balanced|quality|power	track
+Tracking	HANDS_MODEL	Tracking model	latest	model	track
+Tracking	HANDS_MODELS	Custom model directory		directory	track
+Tracking	HANDS_CPUS	Tracker CPU cores	5,6,7	cores	track
+Tracking	HANDS_SKELETON	Fit a hand skeleton	1	1|0	track
+Tracking	HANDS_MISREAD_GUARD	Guard against pose misreads	0	0|1	track
+Tracking	HANDS_REACQUIRE	Search for lost hands (s)	1.5	0:30	track
+Tracking	HANDS_PAIR_SIDES	Pair left and right hands	1	1|0	track
+Cameras	HANDS_CAMERAS	Tracking cameras	auto	auto|mono|color|all	camd,track
+Cameras	HANDS_BRIGHT	Cameras in bright light	all	all|color	track
+Cameras	HANDS_BRIGHT_ON	Switch to bright mode (luma)	40	0:255	track
+Cameras	HANDS_BRIGHT_OFF	Return to dim mode (luma)	25	0:255	track
+Cameras	HANDS_SWAP_SIDES	Swap side cameras	auto	auto|0|1	track
+Cameras	HANDS_COLOR_LEFT	Left colour camera	color_video0	color_video0|color_video3	track
+Cameras	HANDS_COLOR_CROP	Colour camera crop	subtract	subtract|none	track
+Visuals	HANDS_VIEW_MODEL	Hand overlay model	asset	asset|babylon|mrtk3|godot|mrtk2|robot|capsules	view
+Visuals	HANDS_VIEW_STYLE	Hand overlay style	ghost	ghost|solid	view
+Visuals	HANDS_VIEW_ROOMVIEW	Draw hands over Room View	1	1|0	view
+Visuals	HANDS_ROOMVIEW	Room View detection	auto	auto|on|off	view
+Visuals	HANDS_VIEW_SMOOTH	Interpolate the hand overlay	1	1|0	view
+Visuals	HANDS_VIEW_HOLD	Hold a lost hand overlay (s)	3	0:30	view
+System	AUTO_RECOVER	Automatically recover stalled tracking	1	1|0	watchdog
+System	DEBUG	Verbose service diagnostics	0	0|1	camd,track,view
+System	HANDS_TOUCH_DEBUG	Direct Touch diagnostics	0	0|1	-
+System	HANDS_FLAG_BUFFER	Keep a diagnostic crop buffer in RAM	0	0|1	track
+System	HANDS_FLAG_SECONDS	Diagnostic buffer duration (s)	12	1:60	track
+System	HANDS_FLAG_CROP	Diagnostic crop size (px)	224	64:512	track
+System	HANDS_FLAG_MB	Diagnostic buffer limit (MiB)	80	8:1024	track

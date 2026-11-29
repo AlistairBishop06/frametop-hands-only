@@ -22,6 +22,7 @@ cp -a "$root/pointer/actions" "$tmp/pointer/"
 cp -a "$root/pointer/driver/fh_pointer/". "$tmp/pointer/driver/fh_pointer/"
 cp "$root/pointer/build/driver_fh_pointer.so" "$tmp/pointer/driver/fh_pointer/bin/linuxarm64/"
 cp "$root/config/default.conf" "$tmp/config/"
+cp "$root/config/advanced-options.tsv" "$tmp/config/"
 cp "$root/services/"*.service "$tmp/services/"
 cp "$root/framehands" "$root/install.sh" "$root/uninstall.sh" "$root/README.md" "$root/LICENSE" "$tmp/"
 cp "$root/scripts/framehands-updater.py" "$tmp/scripts/"
@@ -35,7 +36,7 @@ for required in install.sh framehands .framehands-source-commit .framehands-rele
     renderer/build/framehands-view dashboard/build/framehands-dashboard dashboard/assets/InterVariable.ttf dashboard/assets/Inter-LICENSE.txt \
     pointer/build/fh-input pointer/build/driver_fh_pointer.so pointer/actions/eye-gaze.json pointer/actions/bindings-frame-hmd.json \
     pointer/driver/fh_pointer/bin/linuxarm64/driver_fh_pointer.so \
-    pointer/driver/fh_pointer/driver.vrdrivermanifest config/default.conf \
+    pointer/driver/fh_pointer/driver.vrdrivermanifest config/default.conf config/advanced-options.tsv \
     services/framehands-input.service services/framehands-game-monitor.service licenses/jsoncpp-LICENSE; do
   grep -Fxq "./$required" "$tmp/manifest" || { echo "release is missing $required" >&2; exit 1; }
 done

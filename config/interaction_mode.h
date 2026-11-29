@@ -5,6 +5,11 @@
 namespace framehands {
 
 enum class InteractionMode { Aim, Touch, Gaze };
+enum class GazeSource { Eyes, Head };
+
+inline GazeSource ReadGazeSource() {
+    return ft_conf::Setting("HANDS_GAZE_SOURCE", "eyes") == "head" ? GazeSource::Head : GazeSource::Eyes;
+}
 
 inline bool TwoFistMenuEnabled() {
     return ft_conf::Setting("HANDS_TWO_FIST_MENU", "0") == "1";

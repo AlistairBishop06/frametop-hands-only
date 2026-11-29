@@ -1,5 +1,6 @@
 import importlib.machinery
 import importlib.util
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -14,6 +15,80 @@ cli = importlib.util.module_from_spec(spec)
 loader.exec_module(cli)
 
 class ControlTests(unittest.TestCase):
+    def test_gaze_source_is_saved_without_restarting_input(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
+             patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "ctl") as ctl:
+            self.assertEqual(cli.main(["gaze-source", "head"]), 0)
+            self.assertEqual(cli.config()["HANDS_GAZE_SOURCE"], "head")
+            self.assertEqual(cli.main(["gaze-source", "eyes"]), 0)
+            self.assertEqual(cli.main(["gaze-source", "invalid"]), 1)
+            self.assertEqual(cli.config()["HANDS_GAZE_SOURCE"], "eyes")
+            ctl.assert_not_called()
+
+    def test_advanced_preview_can_cancel_reset_save_and_discard_on_close(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
+             patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "active", return_value=True), \
+             patch.object(cli, "GAME_PAUSE", Path(temp) / "paused"), patch.object(cli, "ctl") as ctl, \
+             patch.object(cli.signal, "signal"), patch.object(cli.sys, "stdout", new_callable=io.StringIO) as replies:
+            saved = "# keep this comment\nHANDS_PINCH_BEGIN=0.021\nHANDS_VIEW_COLOUR=blue\n"
+            cli.CONFIG.write_text(saved)
+
+            def commands():
+                yield "preview\tHANDS_PINCH_BEGIN\t0.032\n"
+                self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.032")
+                self.assertEqual(cli.CONFIG.read_text(), saved)
+                ctl.assert_called_with("try-restart", cli.UNITS[1], check=True)
+                yield "preview\tHANDS_PINCH_BEGIN\t0.5\n"
+                self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.032")
+                yield "cancel\n"
+                self.assertEqual(cli.CONFIG.read_text(), saved)
+                self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.021")
+                yield "reset\n"
+                self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.025")
+                self.assertEqual(cli.config()["HANDS_VIEW_COLOUR"], "blue")
+                self.assertEqual(cli.CONFIG.read_text(), saved)
+                yield "save\n"
+                self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_PINCH_BEGIN"], "0.025")
+                self.assertIn("# keep this comment", cli.CONFIG.read_text())
+                yield "preview\tHANDS_PINCH_BEGIN\t0.03\n"
+                self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.03")
+
+            with patch.object(cli.sys, "stdin", commands()):
+                cli.advanced_session()
+            self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.025")
+            self.assertFalse((cli.RUN / "advanced-preview").exists())
+            self.assertIn("error\tHANDS_PINCH_BEGIN", replies.getvalue())
+
+    def test_advanced_preview_never_restarts_game_paused_services(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "GAME_PAUSE", Path(temp) / "game-paused"), \
+             patch.object(cli, "active", return_value=True), patch.object(cli, "ctl") as ctl:
+            cli.GAME_PAUSE.touch()
+            cli.refresh_advanced_services({"HANDS_CAMERAS", "DEBUG"}, cli.advanced_options())
+            ctl.assert_not_called()
+
+    def test_advanced_preview_recovers_from_a_failed_service_reload(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
+             patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli.signal, "signal"), \
+             patch.object(cli.sys, "stdout", new_callable=io.StringIO) as replies:
+            cli.CONFIG.write_text("PERFORMANCE=balanced\n")
+            seen = []
+
+            def reload_services(changed, _options):
+                if not changed:
+                    return
+                self.assertEqual(changed, {"PERFORMANCE"})
+                seen.append(cli.config()["PERFORMANCE"])
+                if len(seen) == 1:
+                    raise RuntimeError("tracker reload failed")
+
+            with patch.object(cli, "refresh_advanced_services", side_effect=reload_services), \
+                 patch.object(cli.sys, "stdin", io.StringIO("preview\tPERFORMANCE\tquality\n")):
+                cli.advanced_session()
+            self.assertEqual(seen, ["quality", "balanced"])
+            self.assertEqual(cli.CONFIG.read_text(), "PERFORMANCE=balanced\n")
+            self.assertFalse((cli.RUN / "advanced-preview").exists())
+            self.assertIn("error\ttracker reload failed", replies.getvalue())
+
     def test_eye_gaze_binds_to_the_frame_headset(self):
         directory = ROOT / "pointer/actions"
         manifest = json.loads((directory / "eye-gaze.json").read_text())
