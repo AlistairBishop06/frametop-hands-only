@@ -15,6 +15,27 @@ cli = importlib.util.module_from_spec(spec)
 loader.exec_module(cli)
 
 class ControlTests(unittest.TestCase):
+    def test_hand_model_gallery_matches_presets_and_saves_without_restarting(self):
+        models = [line.split("\t", 1)[0] for line in (ROOT / "config/hand-models.tsv").read_text().splitlines()]
+        self.assertEqual(len(models), len(set(models)))
+        self.assertEqual(set(models), {"asset", "babylon", "mrtk3", "godot", "mrtk2", "robot", "capsules",
+                                      "valve", "ultraleap", "oculus", "sharpa", "wireframe", "neon", "fingerless"})
+        previews = (ROOT / "dashboard/assets/hand-model-previews.rgb").read_bytes()
+        tile_size = 160 * 150 * 3
+        self.assertEqual(len(previews), len(models) * tile_size)
+        for index in range(len(models)):
+            tile = previews[index * tile_size:(index + 1) * tile_size]
+            self.assertGreater(len(set(tile)), 24)
+        self.assertNotIn("HANDS_VIEW_MODEL", cli.advanced_options())
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
+             patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "ctl") as ctl:
+            for model in models:
+                self.assertEqual(cli.main(["hand-model", model]), 0)
+                self.assertEqual(cli.config()["HANDS_VIEW_MODEL"], model)
+            self.assertEqual(cli.main(["hand-model", "unknown"]), 1)
+            self.assertEqual(cli.config()["HANDS_VIEW_MODEL"], models[-1])
+            ctl.assert_not_called()
+
     def test_gaze_source_is_saved_without_restarting_input(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
              patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "ctl") as ctl:
@@ -29,6 +50,7 @@ class ControlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
              patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "active", return_value=True), \
              patch.object(cli, "GAME_PAUSE", Path(temp) / "paused"), patch.object(cli, "ctl") as ctl, \
+             patch.object(cli, "wait_for_preview_reload"), \
              patch.object(cli.signal, "signal"), patch.object(cli.sys, "stdout", new_callable=io.StringIO) as replies:
             saved = "# keep this comment\nHANDS_PINCH_BEGIN=0.021\nHANDS_VIEW_COLOUR=blue\n"
             cli.CONFIG.write_text(saved)
@@ -37,7 +59,7 @@ class ControlTests(unittest.TestCase):
                 yield "preview\tHANDS_PINCH_BEGIN\t0.032\n"
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.032")
                 self.assertEqual(cli.CONFIG.read_text(), saved)
-                ctl.assert_called_with("try-restart", cli.UNITS[1], check=True)
+                ctl.assert_any_call("try-restart", cli.UNITS[1], check=True)
                 yield "preview\tHANDS_PINCH_BEGIN\t0.5\n"
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.032")
                 yield "cancel\n"
@@ -65,6 +87,52 @@ class ControlTests(unittest.TestCase):
             cli.GAME_PAUSE.touch()
             cli.refresh_advanced_services({"HANDS_CAMERAS", "DEBUG"}, cli.advanced_options())
             ctl.assert_not_called()
+
+    def test_preview_batch_reloads_each_affected_service_once(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
+             patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "GAME_PAUSE", Path(temp) / "paused"), \
+             patch.object(cli, "active", return_value=True), patch.object(cli, "ctl") as ctl, \
+             patch.object(cli, "wait_for_preview_reload") as wait, patch.object(cli.signal, "signal"), \
+             patch.object(cli.sys, "stdout", new_callable=io.StringIO):
+            def commands():
+                yield "preview\tHANDS_PINCH_BEGIN\t0.031\tPERFORMANCE\tquality\tHANDS_VIEW_STYLE\tsolid\n"
+                self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.031")
+                self.assertFalse(cli.CONFIG.exists())
+                yield "save\n"
+
+            with patch.object(cli.sys, "stdin", commands()):
+                cli.advanced_session()
+            wait.assert_called_once()
+            restarts = [call.args for call in ctl.call_args_list if call.args[0] == "try-restart"]
+            self.assertEqual(restarts, [("try-restart", cli.UNITS[1], cli.UNITS[2])])
+            self.assertEqual(cli.read_config(cli.CONFIG)["PERFORMANCE"], "quality")
+
+    def test_preview_reload_leaves_time_between_sessions(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "RUN", Path(temp)), \
+             patch.object(cli.time, "monotonic", side_effect=[101.5, 103.0]), patch.object(cli.time, "sleep") as sleep:
+            stamp = cli.RUN / "advanced-reload"
+            stamp.write_text("100")
+            cli.wait_for_preview_reload()
+            sleep.assert_called_once_with(1.5)
+            self.assertEqual(stamp.read_text(), "103.0")
+
+    def test_preview_recovers_relevant_start_limited_unit_once(self):
+        tracker, view = cli.UNITS[1:3]
+        for restart_failed in (False, True):
+            with self.subTest(restart_failed=restart_failed), tempfile.TemporaryDirectory() as temp, \
+                 patch.object(cli, "GAME_PAUSE", Path(temp) / "paused"), patch.object(cli, "active", return_value=True), \
+                 patch.object(cli, "config", return_value={}), patch.object(cli, "wait_for_preview_reload"):
+                def fake_ctl(*args, **_kwargs):
+                    if args[0] == "try-restart" and restart_failed:
+                        raise cli.subprocess.CalledProcessError(1, args)
+                    return SimpleNamespace(stdout="start-limit-hit\n" if args[0] == "show" and args[-1] == tracker else "")
+
+                with patch.object(cli, "ctl", side_effect=fake_ctl) as ctl:
+                    cli.refresh_advanced_services({"PERFORMANCE", "HANDS_VIEW_STYLE"}, cli.advanced_options())
+                self.assertEqual(ctl.call_args_list[-4].args, ("show", "--property=Result", "--value", tracker))
+                self.assertEqual(ctl.call_args_list[-3].args, ("show", "--property=Result", "--value", view))
+                self.assertEqual(ctl.call_args_list[-2].args, ("reset-failed", tracker))
+                self.assertEqual(ctl.call_args_list[-1].args, ("start", tracker))
 
     def test_advanced_preview_recovers_from_a_failed_service_reload(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \

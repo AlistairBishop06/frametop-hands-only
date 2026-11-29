@@ -123,6 +123,10 @@ cp -a "$source_dir/hands/models" "$stage/hands/"
 cp -a "$source_dir/renderer/build/framehands-view" "$stage/renderer/build/"
 cp -a "$source_dir/dashboard/build/framehands-dashboard" "$stage/dashboard/build/"
 cp -a "$source_dir/dashboard/assets/InterVariable.ttf" "$source_dir/dashboard/assets/Inter-LICENSE.txt" "$stage/dashboard/assets/"
+if [[ -f $source_dir/config/hand-models.tsv ]]; then
+  cp -a "$source_dir/config/hand-models.tsv" "$stage/config/"
+  cp -a "$source_dir/dashboard/assets/hand-model-previews.rgb" "$stage/dashboard/assets/"
+fi
 cp -a "$source_dir/renderer/assets/hands" "$stage/renderer/assets/"
 cp -a "$source_dir/pointer/build/fh-input" "$stage/pointer/build/"
 # Older release bundles predate eye aim.

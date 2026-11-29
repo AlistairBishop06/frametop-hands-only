@@ -35,8 +35,14 @@ void Check(bool ok, int line, const char *what) {
 std::string FakeShm(int enabled) {
     static std::string dir;
     if (dir.empty()) {
-        char tmpl[] = "/tmp/handview-test-XXXXXX";
-        dir = mkdtemp(tmpl);
+        const char *tmpdir = std::getenv("TMPDIR");
+        std::string tmpl = std::string(tmpdir && *tmpdir ? tmpdir : "/tmp") + "/handview-test-XXXXXX";
+        const char *created = mkdtemp(tmpl.data());
+        if (!created) {
+            std::perror("handview-test temporary folder");
+            std::exit(1);
+        }
+        dir = created;
     }
     const std::string prefix = dir + "/u" + std::to_string(getuid()) + "-Shm_";
     std::string data(roomview::kStateSize, '\0');
@@ -224,7 +230,9 @@ void TestModels() {
     CHECK(handskin::FindModel("capsules") == -1 && handskin::FindModel("") == -1);
     for (int model = 0; model < handasset::kModels; ++model)
         for (bool right : {false, true}) {
-            const handasset::Hand &a = handasset::kModel[model].hands[right];
+            const auto &definition = handasset::kModel[model];
+            const handasset::Hand &a = definition.hands[right];
+            const bool fingerless = !std::strcmp(definition.name, "fingerless");
             // every vertex's weights add up, on WebXR's joints; every triangle's corners exist
             bool ok = a.verts > 0 && a.tris > 0;
             for (int i = 0; i < a.verts && ok; ++i) {
@@ -234,6 +242,7 @@ void TestModels() {
             }
             for (int i = 0; i < 3 * a.tris && ok; ++i) ok = a.idx[i] < a.verts;
             CHECK(ok);
+            CHECK(bool(a.uv) == bool(definition.textureSize));
             // each fingertip's joint at the end of its finger: the mesh reaches at most 14 mm
             // past it (generic-hand's sit about a centimetre in) and not 3 mm short of it
             for (int f = 0; f < 5; ++f) {
@@ -250,17 +259,19 @@ void TestModels() {
                     for (int k = 0; k < 3; ++k) along += (p[k] - a.bind[tip][k]) * d[k] / std::sqrt(n);
                     reach = std::max(reach, along);
                 }
-                CHECK(reach > -0.003 && reach < 0.014);
+                if (fingerless) CHECK(reach < -0.012);  // the tip is intentionally exposed
+                else CHECK(reach > -0.003 && reach < 0.014);
             }
             // the side's own hand, not the other mirrored: (index knuckle - wrist) x (little knuckle
             // - wrist) points out of a right hand's palm and a left one's back, and the thumb's tip
-            // sits in front of the palm (it opposes the fingers; 5-7 cm in every model's bind pose)
+            // sits in front of the palm. The mechanical hand's thumb is flatter in its bind pose.
             const float *w = a.bind[0], *ix = a.bind[6], *lt = a.bind[21], *th = a.bind[4];
             const double u[3] = {ix[0] - w[0], ix[1] - w[1], ix[2] - w[2]}, v[3] = {lt[0] - w[0], lt[1] - w[1], lt[2] - w[2]};
             const double nrm[3] = {u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]};
             const double len = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
             const double front = ((th[0] - w[0]) * nrm[0] + (th[1] - w[1]) * nrm[1] + (th[2] - w[2]) * nrm[2]) / len;
-            CHECK((right ? front : -front) > 0.02);
+            const double minOpposition = !std::strcmp(definition.name, "sharpa") ? 0.01 : 0.02;
+            CHECK((right ? front : -front) > minOpposition);
         }
 }
 
@@ -341,7 +352,8 @@ void TestSkin(int model) {
             if (index >= 200 && tipV < 0) tipV = i;
             if (little == 255 && littleV < 0) littleV = i;
         }
-        CHECK(tipV >= 0 && littleV >= 0);
+        if (!std::strcmp(handasset::kModel[model].name, "fingerless")) CHECK(tipV < 0);
+        else CHECK(tipV >= 0 && littleV >= 0);
         if (tipV >= 0 && littleV >= 0) {
             float p[3], q[3];
             handskin::BindVertex(model, right, tipV, p), handskin::Skin(right, b, tipV, q);

@@ -70,6 +70,7 @@ constexpr InteractionOption kInteractionOptions[] = {
 };
 constexpr Box kSlider{88, 936, 1192, 990};
 constexpr Box kColour{80, 1102, 1200, 1182};
+constexpr Box kHandModels{744, 1048, 1192, 1098};
 constexpr Box kStable{780, 1306, 982, 1370};
 constexpr Box kDev{986, 1306, 1188, 1370};
 constexpr Box kUpdate{844, 1425, 1192, 1501};
@@ -79,6 +80,12 @@ std::vector<uint8_t> pixels(W * H * 4);
 std::string updateStatus = "CHECK FOR UPDATES";
 bool automaticUpdateStatus = false;
 std::string handColour = "white";
+std::string handModel = "asset";
+bool modelGalleryOpen = false;
+struct HandModelCard { std::string id, label; };
+std::vector<HandModelCard> handModels;
+std::vector<uint8_t> modelPreviews;
+constexpr int kModelPreviewW = 160, kModelPreviewH = 150;
 std::string updateChannel = "stable";
 constexpr const char *kColourNames[] = {"red", "orange", "yellow", "green", "blue", "purple", "black", "white"};
 constexpr RGB kColourSwatches[] = {{226, 98, 93}, {240, 159, 80}, {235, 207, 95}, {109, 185, 131},
@@ -217,6 +224,57 @@ std::filesystem::path AppRoot() {
 std::filesystem::path Manifest() { return AppRoot() / "dashboard/framehands.vrmanifest"; }
 std::filesystem::path Cli() { return AppRoot() / "framehands"; }
 std::filesystem::path Updater() { return AppRoot() / "scripts/framehands-updater.py"; }
+
+void LoadHandModels() {
+    std::ifstream entries(AppRoot() / "config/hand-models.tsv");
+    for (std::string line; std::getline(entries, line) && handModels.size() < 16;) {
+        const auto split = line.find('\t');
+        if (split != std::string::npos) handModels.push_back({line.substr(0, split), line.substr(split + 1)});
+    }
+    const auto bytes = handModels.size() * kModelPreviewW * kModelPreviewH * 3;
+    modelPreviews.resize(bytes);
+    std::ifstream previews(AppRoot() / "dashboard/assets/hand-model-previews.rgb", std::ios::binary);
+    if (!previews.read(reinterpret_cast<char *>(modelPreviews.data()), std::streamsize(bytes)))
+        modelPreviews.clear();
+}
+
+std::string HandModel() {
+    const auto name = ft_conf::Setting("HANDS_VIEW_MODEL", "asset");
+    const auto model = std::find_if(handModels.begin(), handModels.end(), [&](const auto &m) { return m.id == name; });
+    return model != handModels.end() ? name : "asset";
+}
+
+Box HandModelBox(size_t i) {
+    const int x = 56 + int(i % 4) * 296, y = 176 + int(i / 4) * 342;
+    return {x, y, x + 280, y + 320};
+}
+
+void PaintHandModels(bool busy, bool failed) {
+    const RGB ink{241,245,245}, teal{113,215,197}, muted{171,185,189};
+    TextAt(56, 49, "Hand models", 46, ink);
+    TextAt(56, 113, busy ? "Applying hand model..." : failed ? "Could not save the hand model. Try again." :
+                                                          "Select a model to use it.", 25, muted);
+    RoundRect(kClose, 20, {39,49,55});
+    TextAt(1172, 65, "x", 48, ink);
+    for (size_t i = 0; i < handModels.size(); ++i) {
+        const auto &model = handModels[i];
+        const auto box = HandModelBox(i);
+        const bool selected = model.id == handModel;
+        RoundRect(box, 18, selected ? teal : RGB{51,64,71});
+        RoundRect({box.x0+2, box.y0+2, box.x1-2, box.y1-2}, 16, {28,39,46});
+        if (!modelPreviews.empty()) {
+            constexpr int w = 256, h = 240;
+            const auto start = i * kModelPreviewW * kModelPreviewH * 3;
+            for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+                const auto src = start + (y * kModelPreviewH / h * kModelPreviewW + x * kModelPreviewW / w) * 3;
+                const auto dst = ((box.y0 + 11 + y) * W + box.x0 + 12 + x) * 4;
+                std::copy_n(modelPreviews.data() + src, 3, pixels.data() + dst);
+            }
+        }
+        if (selected) Circle(box.x1 - 26, box.y0 + 27, 7, teal);
+        TextAt(box.x0 + 16, box.y0 + 269, model.label, 26, selected ? teal : ink);
+    }
+}
 std::filesystem::path UpdateStatusFile() {
     const char *home = std::getenv("HOME");
     return std::filesystem::path(home ? home : "/nonexistent") / ".cache/framehands/update-status";
@@ -383,7 +441,7 @@ Box AdvancedValueBox(size_t row) {
 void PaintAdvanced() {
     const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197}, button{39,49,55};
     TextAt(56, 49, "Advanced Options", 46, ink);
-    TextAt(56, 113, "Changes preview immediately. Some settings briefly reload hand tracking.", 25, muted);
+    TextAt(56, 113, "Changes preview after you stop editing. Some settings briefly reload tracking.", 25, muted);
     RoundRect(kClose, 20, button);
     TextAt(1172, 65, "x", 48, ink);
     for (size_t i = 0; i < advanced.tabs.size(); ++i) {
@@ -415,6 +473,7 @@ void PaintAdvanced() {
         }
     }
     const std::string status = !advanced.pending.empty() ? "Applying settings..." :
+        advanced.HasQueuedPreview() ? "Preview queued..." :
         !advanced.error.empty() ? advanced.error : advanced.savedMessage;
     TextAt(56, 1393, status.substr(0, 97), 23, advanced.error.empty() ? muted : RGB{244,190,105});
     RoundRect(kAdvancedReset, 16, button);
@@ -503,6 +562,10 @@ void PaintCalibration(bool tracking) {
 void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int smoothness, bool busy, bool failed) {
     const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
     Rect(0, 0, W, H, {17,21,23});
+    if (modelGalleryOpen) {
+        PaintHandModels(busy, failed);
+        return;
+    }
     if (advanced.open) {
         PaintAdvanced();
         return;
@@ -582,7 +645,13 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
     TextAt(88, 1055, "Hand Colour", 28, ink);
     std::string colour = handColour;
     if (!colour.empty()) colour[0] = char(std::toupper(static_cast<unsigned char>(colour[0])));
-    TextAt(1090, 1058, colour, 24, muted);
+    TextAt(280, 1058, colour, 24, muted);
+    if (!handModels.empty()) {
+        RoundRect(kHandModels, 12, {39,49,55});
+        TextAt(765, 1060, "Hand models", 24, ink);
+        const auto picked = std::find_if(handModels.begin(), handModels.end(), [](const auto &m) { return m.id == handModel; });
+        if (picked != handModels.end()) TextAt(947, 1063, picked->label, 20, teal);
+    }
     for (int i = 0; i < 8; ++i) {
         const int cx = 142 + 140 * i;
         if (handColour == kColourNames[i]) Circle(cx, 1142, 39, teal);
@@ -738,8 +807,10 @@ int main(int argc, char **argv) {
     bool gamePause = GamePauseEnabled(), pausedState = GamePaused(), busy = false, failed = false;
     int smoothness = Smoothness();
     handColour = HandColour();
+    LoadHandModels();
+    handModel = HandModel();
     updateChannel = UpdateChannel();
-    bool sliding = false, updateChild = false, awaitingPassword = false;
+    bool sliding = false, updateChild = false, modelChild = false, awaitingPassword = false;
     std::string updateVersion;
     pid_t child = -1;
     pid_t updateCheck = -1;
@@ -772,7 +843,7 @@ int main(int argc, char **argv) {
                 const auto length = vr::VROverlay()->GetKeyboardText(value, sizeof value);
                 value[sizeof value - 1] = 0;
                 if (length <= sizeof value && !std::strpbrk(value, "\r\n\t"))
-                    advanced.Send("preview", "\t" + advanced.editing + "\t" + value);
+                    advanced.QueuePreview(advanced.editing, value);
                 else
                     advanced.error = "Enter a single line of up to 512 characters.";
             }
@@ -878,11 +949,31 @@ int main(int argc, char **argv) {
             if (event.eventType == vr::VREvent_MouseButtonDown && !busy) {
                 const float x = event.data.mouse.x;
                 const float y = H - event.data.mouse.y; // GL mouse coordinates are bottom-left.
+                if (modelGalleryOpen) {
+                    if (kClose.Contains(x, y)) modelGalleryOpen = false;
+                    else for (size_t i = 0; i < handModels.size(); ++i) {
+                        if (!HandModelBox(i).Contains(x, y)) continue;
+                        if (handModels[i].id == handModel) modelGalleryOpen = false;
+                        else {
+                            child = fork();
+                            if (child == 0) {
+                                const auto cli = Cli().string();
+                                execl(cli.c_str(), cli.c_str(), "hand-model", handModels[i].id.c_str(), (char *)nullptr);
+                                _exit(127);
+                            }
+                            modelChild = busy = child > 0;
+                            failed = child < 0;
+                        }
+                        break;
+                    }
+                    redraw();
+                    continue;
+                }
                 if (advanced.open) {
                     if (!advanced.pending.empty() || !advanced.editing.empty()) continue;
                     if (kClose.Contains(x, y) || kAdvancedCancel.Contains(x, y)) advanced.Cancel();
-                    else if (kAdvancedReset.Contains(x, y)) advanced.Send("reset");
-                    else if (kAdvancedSave.Contains(x, y)) advanced.Send("save");
+                    else if (kAdvancedReset.Contains(x, y)) advanced.Reset();
+                    else if (kAdvancedSave.Contains(x, y)) advanced.Save();
                     else {
                         for (size_t i = 0; i < advanced.tabs.size(); ++i)
                             if (AdvancedTabBox(i).Contains(x, y)) advanced.tab = i;
@@ -905,8 +996,7 @@ int main(int argc, char **argv) {
                                 const int index = current == choices.end() ? 0 : int(current - choices.begin());
                                 const int step = x < box.x0 + 65 ? -1 : x >= box.x1 - 65 ? 1 : 0;
                                 if (step || size == 2)
-                                    advanced.Send("preview", "\t" + option.key + "\t" +
-                                        choices[(index + size + (step ? step : 1)) % size]);
+                                    advanced.QueuePreview(option.key, choices[(index + size + (step ? step : 1)) % size]);
                             }
                             break;
                         }
@@ -970,6 +1060,12 @@ int main(int argc, char **argv) {
                 if (kClose.Contains(x, y)) {
                     running = false;
                     break;
+                }
+                if (!handModels.empty() && kHandModels.Contains(x, y)) {
+                    modelGalleryOpen = true;
+                    failed = false;
+                    redraw();
+                    continue;
                 }
                 if (kColour.Contains(x, y)) {
                     const int slot = std::clamp((int(x) - 72) / 140, 0, 7);
@@ -1117,6 +1213,10 @@ int main(int argc, char **argv) {
                     ReadUpdateStatus();
                     updateChild = false;
                 }
+                if (modelChild) {
+                    if (!failed) modelGalleryOpen = false;
+                    modelChild = false;
+                }
                 enabled = Enabled();
                 visuals = VisualsEnabled();
                 mode = ReadInteractionMode();
@@ -1127,6 +1227,7 @@ int main(int argc, char **argv) {
                 pausedState = GamePaused();
                 smoothness = Smoothness();
                 handColour = HandColour();
+                handModel = HandModel();
                 refreshUpdateChannel(UpdateChannel());
                 Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
                 vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
@@ -1141,19 +1242,21 @@ int main(int argc, char **argv) {
             const bool currentGamePause = GamePauseEnabled(), currentPaused = GamePaused();
             const int currentSmooth = Smoothness();
             const std::string currentColour = HandColour();
+            const std::string currentModel = HandModel();
             const std::string currentChannel = UpdateChannel();
             const bool calibrationChanged = calibration.open && calibration.Refresh();
             if (!sliding && (calibrationChanged || current != enabled || currentVisuals != visuals || currentMode != mode ||
                              currentSource != gazeSource ||
                              currentTwoFistMenu != twoFistMenu ||
                              currentGamePause != gamePause || currentPaused != pausedState || currentSmooth != smoothness ||
-                             currentColour != handColour || currentChannel != updateChannel)) {
+                             currentColour != handColour || currentModel != handModel || currentChannel != updateChannel)) {
                 enabled = current; visuals = currentVisuals; mode = currentMode;
                 gazeSource = currentSource;
                 if (mode != InteractionMode::Gaze) gazeDropdown = false;
                 twoFistMenu = currentTwoFistMenu;
                 gamePause = currentGamePause; pausedState = currentPaused; smoothness = currentSmooth;
                 handColour = currentColour;
+                handModel = currentModel;
                 refreshUpdateChannel(currentChannel);
                 Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
                 vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);

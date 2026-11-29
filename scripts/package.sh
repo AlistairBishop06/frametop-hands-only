@@ -16,6 +16,7 @@ cp "$root/hands/models.pin" "$tmp/hands/"
 cp "$root/renderer/build/framehands-view" "$tmp/renderer/build/"
 cp "$root/dashboard/build/framehands-dashboard" "$tmp/dashboard/build/"
 cp "$root/dashboard/assets/InterVariable.ttf" "$root/dashboard/assets/Inter-LICENSE.txt" "$tmp/dashboard/assets/"
+cp "$root/dashboard/assets/hand-model-previews.rgb" "$tmp/dashboard/assets/"
 cp -a "$root/renderer/assets/hands" "$tmp/renderer/assets/"
 cp "$root/pointer/build/fh-input" "$root/pointer/build/driver_fh_pointer.so" "$tmp/pointer/build/"
 cp -a "$root/pointer/actions" "$tmp/pointer/"
@@ -23,6 +24,7 @@ cp -a "$root/pointer/driver/fh_pointer/". "$tmp/pointer/driver/fh_pointer/"
 cp "$root/pointer/build/driver_fh_pointer.so" "$tmp/pointer/driver/fh_pointer/bin/linuxarm64/"
 cp "$root/config/default.conf" "$tmp/config/"
 cp "$root/config/advanced-options.tsv" "$tmp/config/"
+cp "$root/config/hand-models.tsv" "$tmp/config/"
 cp "$root/services/"*.service "$tmp/services/"
 cp "$root/framehands" "$root/install.sh" "$root/uninstall.sh" "$root/README.md" "$root/LICENSE" "$tmp/"
 cp "$root/scripts/framehands-updater.py" "$tmp/scripts/"
@@ -33,10 +35,12 @@ tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
 tar -tzf "$out/framehands-aarch64.tar.gz" > "$tmp/manifest"
 for required in install.sh framehands .framehands-source-commit .framehands-release-tag scripts/framehands-updater.py hands/build/fh-camd hands/build/fh-hands \
     hands/models/student/hand.ncnn.bin hands/models/ncnn/hand.ncnn.bin \
-    renderer/build/framehands-view dashboard/build/framehands-dashboard dashboard/assets/InterVariable.ttf dashboard/assets/Inter-LICENSE.txt \
+    renderer/build/framehands-view dashboard/build/framehands-dashboard dashboard/assets/InterVariable.ttf dashboard/assets/Inter-LICENSE.txt dashboard/assets/hand-model-previews.rgb \
     pointer/build/fh-input pointer/build/driver_fh_pointer.so pointer/actions/eye-gaze.json pointer/actions/bindings-frame-hmd.json \
+    renderer/assets/hands/valve/left.rgba renderer/assets/hands/valve/right.rgba \
+    renderer/assets/hands/sharpa/left.rgba renderer/assets/hands/sharpa/right.rgba \
     pointer/driver/fh_pointer/bin/linuxarm64/driver_fh_pointer.so \
-    pointer/driver/fh_pointer/driver.vrdrivermanifest config/default.conf config/advanced-options.tsv \
+    pointer/driver/fh_pointer/driver.vrdrivermanifest config/default.conf config/advanced-options.tsv config/hand-models.tsv \
     services/framehands-input.service services/framehands-game-monitor.service licenses/jsoncpp-LICENSE; do
   grep -Fxq "./$required" "$tmp/manifest" || { echo "release is missing $required" >&2; exit 1; }
 done

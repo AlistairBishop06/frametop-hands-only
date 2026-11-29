@@ -23,7 +23,6 @@ Cameras	HANDS_BRIGHT_OFF	Return to dim mode (luma)	25	0:255	track
 Cameras	HANDS_SWAP_SIDES	Swap side cameras	auto	auto|0|1	track
 Cameras	HANDS_COLOR_LEFT	Left colour camera	color_video0	color_video0|color_video3	track
 Cameras	HANDS_COLOR_CROP	Colour camera crop	subtract	subtract|none	track
-Visuals	HANDS_VIEW_MODEL	Hand overlay model	asset	asset|babylon|mrtk3|godot|mrtk2|robot|capsules	view
 Visuals	HANDS_VIEW_STYLE	Hand overlay style	ghost	ghost|solid	view
 Visuals	HANDS_VIEW_ROOMVIEW	Draw hands over Room View	1	1|0	view
 Visuals	HANDS_ROOMVIEW	Room View detection	auto	auto|on|off	view

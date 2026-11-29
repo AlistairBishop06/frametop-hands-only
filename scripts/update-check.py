@@ -25,7 +25,7 @@ print("Retest that game-pause releases virtual pointer inputs, opts out of the h
 print("Retest PAUSE_IN_GAMES in SteamVR Home/Aurora, a local game, and a streamed VR game; inspect the scene app key and resume on exit.")
 print("Retest Direct Touch overlay discovery, GetTransformForOverlayCoordinates, and fingertip contact on the dashboard and floated panels after a SteamVR update.")
 print("Retest Interaction Mode switching, pinch clicks from either hand, and physical-controller handoff.")
-print("Retest that Gaze Assisted shortens the beam at the hovered panel and pinch still clicks the dot when moving between nearby and distant overlays.")
+print("Retest Gaze Assisted on the Steam Store and floating window controls. Check that vrcmd --overlays lists Steam's menu and floating footer, the dot stays small, and the click lands on the dot.")
 print("Retest that the gaze beam stays out of view away from panels, and that floating windows follow head movement during a pinch and stay in place on release.")
 print("Retest SteamVR eye gaze availability in the dashboard and on floating panels. Look with your eyes, blink, pinch to click, and verify head aim takes over when eye tracking is unavailable.")
 print("Retest that the optional two-fist gesture toggles the SteamVR menu once per hold and becomes ready again after both hands open.")

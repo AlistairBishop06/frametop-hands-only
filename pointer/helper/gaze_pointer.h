@@ -22,31 +22,66 @@ inline std::optional<AimRay> EyeGazeRay(AimRay head, V origin, V target) {
     return AimRay{origin, direction};
 }
 
-inline std::optional<double> GazeCursorDepth(AimRay ray, V cursor) {
+inline std::optional<double> GazeCursorDepth(AimRay ray, V cursor, double tipDepth = 0) {
     const V delta = cursor - ray.origin;
     const double depth = Dot(delta, ray.direction);
     // The compositor's cursor can be from a preceding frame. Use it only
     // when it is still on this sightline and in front of the headset.
-    if (!std::isfinite(depth) || depth <= 0 || Length(delta - ray.direction * depth) > 0.006)
+    if (!std::isfinite(depth) || depth <= tipDepth + 0.012 || Length(delta - ray.direction * depth) > 0.012)
         return std::nullopt;
     return depth;
 }
 
-inline constexpr double kGazeSearchDistance = 2.0;
-inline constexpr double kGazeSurfaceClearance = 0.025;
-
-inline double GazeRearClearance(double hitDistance) {
-    if (!(hitDistance > 0 && hitDistance <= kGazeSearchDistance)) return kGazeSearchDistance;
-    return std::max(0.0, kGazeSearchDistance - hitDistance - kGazeSurfaceClearance);
+inline std::optional<double> GazePlaneDepth(AimRay ray, V centre, V normal, double radius) {
+    const double facing = Dot(ray.direction, normal);
+    if (facing >= -0.0001) return std::nullopt;
+    const double depth = Dot(centre - ray.origin, normal) / facing;
+    if (!std::isfinite(depth) || depth <= 0 ||
+        Length(ray.origin + ray.direction * depth - centre) > radius) return std::nullopt;
+    return depth;
 }
 
-inline AimRay GazeScreenRay(AimRay ray, std::optional<double> surfaceDepth,
-                           double searchDistance = kGazeSearchDistance) {
-    // Start just in front of the surface so SteamVR can still intersect it.
-    // In empty space, move the origin behind the head. SteamVR can still
-    // find the next target along this line, but its idle beam is out of view.
-    const double advance = surfaceDepth && std::isfinite(*surfaceDepth) ?
-        std::max(0.0, *surfaceDepth - kGazeSurfaceClearance) : -searchDistance;
+enum class GazeSurface { Panel, Chrome, Compositor, Recent };
+
+struct GazeDepth {
+    double metres;
+    GazeSurface surface;
+};
+
+inline constexpr double kGazeFreeDepth = 1.45;
+
+class GazeDepthHold {
+public:
+    void Reset() { last_.reset(); }
+
+    std::optional<GazeDepth> Step(AimRay ray, std::optional<GazeDepth> hit, int64_t now) {
+        if (hit) {
+            last_ = ray;
+            depth_ = hit->metres;
+            at_ = now;
+            return hit;
+        }
+        if (!last_ || now - at_ > 220'000'000 || Dot(ray.direction, last_->direction) < 0.985 ||
+            Length(ray.origin - last_->origin) > 0.12) return std::nullopt;
+        const double depth = Dot(last_->origin + last_->direction * depth_ - ray.origin, ray.direction);
+        return depth > 0 ? std::optional<GazeDepth>{{depth, GazeSurface::Recent}} : std::nullopt;
+    }
+
+private:
+    std::optional<AimRay> last_;
+    double depth_ = 0;
+    int64_t at_ = 0;
+};
+
+inline AimRay GazeScreenRay(AimRay ray, std::optional<GazeDepth> depth) {
+    // Keep the probe out in front even when an internal surface has no
+    // public hit test. Leave room for chrome just in front of a panel.
+    double advance = 0.55;
+    if (depth && std::isfinite(depth->metres) && depth->metres > 0) {
+        const double clearance = depth->surface == GazeSurface::Compositor ? 0.023 :
+                                 depth->surface == GazeSurface::Panel ? 0.065 : 0.14;
+        advance = std::max(std::min(0.35, depth->metres * 0.5), depth->metres - clearance);
+    }
     ray.origin = ray.origin + ray.direction * advance;
     return ray;
 }

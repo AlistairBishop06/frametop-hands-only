@@ -166,17 +166,55 @@ def advanced_assignments(values):
     return {key: "'" + value.replace("'", "'\"'\"'") + "'" for key, value in values.items()}
 
 
+def wait_for_preview_reload():
+    # Leave headroom for systemd's own recovery attempts, including across panel sessions.
+    stamp = RUN / "advanced-reload"
+    now = time.monotonic()
+    try:
+        elapsed = now - float(stamp.read_text())
+    except (FileNotFoundError, ValueError):
+        elapsed = -1
+    if 0 <= elapsed < 3:
+        time.sleep(3 - elapsed)
+    write_atomic(stamp, str(time.monotonic()))
+
+
+def recover_rate_limited_units(services):
+    if GAME_PAUSE.exists() or config().get("AUTO_START", "1") == "0":
+        return ()
+    wanted = selected()
+    limited = tuple(unit for unit in services if unit in wanted and
+                    ctl("show", "--property=Result", "--value", unit).stdout.strip() == "start-limit-hit")
+    if limited:
+        ctl("reset-failed", *limited, check=True)
+        ctl("start", *limited, check=True)
+    return limited
+
+
 def refresh_advanced_services(changed, options):
     impacts = {service for key in changed for service in options[key][2]} - {"-"}
     if not impacts or not active("steamvr.service"):
+        return
+    services = tuple(unit for name, unit in zip(("camd", "track", "view"), UNITS) if name in impacts)
+    if "watchdog" not in impacts and (not services or GAME_PAUSE.exists()):
+        return
+    wait_for_preview_reload()
+    if not active("steamvr.service"):
         return
     if "watchdog" in impacts:
         recover = config().get("AUTO_RECOVER", "1") != "0"
         wanted = config().get("AUTO_START", "1") != "0" and bool(selected())
         ctl("start" if recover and wanted else "stop", WATCHDOG_UNIT, check=True)
-    services = tuple(unit for name, unit in zip(("camd", "track", "view"), UNITS) if name in impacts)
     if services and not GAME_PAUSE.exists():
-        ctl("try-restart", *services, check=True)
+        try:
+            ctl("try-restart", *services, check=True)
+        except subprocess.CalledProcessError:
+            recovered = recover_rate_limited_units(services)
+            if not recovered or any(not active(unit) for unit in services if unit in selected()):
+                raise
+        else:
+            # try-restart skips failed units, including an existing start-limit failure.
+            recover_rate_limited_units(services)
 
 
 def advanced_session():
@@ -225,14 +263,17 @@ def advanced_session():
             for line in sys.stdin:
                 command, *parts = line.rstrip("\n").split("\t")
                 try:
-                    if command == "preview" and len(parts) == 2 and parts[0] in options:
-                        key, value = parts
-                        default, kind, _ = options[key]
+                    if command == "preview" and parts and len(parts) % 2 == 0:
+                        saved = read_config(CONFIG)
                         updated = dict(draft)
-                        if advanced_value(key, value, kind) == read_config(CONFIG).get(key, default):
-                            updated.pop(key, None)
-                        else:
-                            updated[key] = value
+                        for key, value in zip(parts[::2], parts[1::2]):
+                            if key not in options:
+                                raise RuntimeError("Unknown advanced option")
+                            default, kind, _ = options[key]
+                            if advanced_value(key, value, kind) == saved.get(key, default):
+                                updated.pop(key, None)
+                            else:
+                                updated[key] = value
                         apply(updated)
                     elif command == "reset":
                         saved = read_config(CONFIG)
@@ -399,8 +440,8 @@ def watchdog():
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="framehands")
     parser.add_argument("command", choices=("start", "stop", "restart", "status", "enable", "disable",
-                                            "gestures", "two-fist-menu", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "gaze-source", "advanced-session", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
-    parser.add_argument("value", nargs="?", help="value for interaction-mode, smoothness, colour, or update-channel")
+                                            "gestures", "two-fist-menu", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "gaze-source", "advanced-session", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "hand-model", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
+    parser.add_argument("value", nargs="?", help="value for commands such as interaction-mode, hand-model, or update-channel")
     args = parser.parse_args(argv)
     cmd = args.command
     try:
@@ -497,6 +538,12 @@ def main(argv=None):
                 raise RuntimeError("usage: framehands colour " + "|".join(colours))
             set_config("HANDS_VIEW_COLOUR", args.value)
             print("Hand colour:", args.value)
+        elif cmd == "hand-model":
+            models = [line.split("\t", 1)[0] for line in (ROOT / "config/hand-models.tsv").read_text().splitlines() if line]
+            if args.value not in models:
+                raise RuntimeError("usage: framehands hand-model " + "|".join(models))
+            set_config("HANDS_VIEW_MODEL", args.value)
+            print("Hand model:", args.value)
         elif cmd == "update-channel":
             if args.value not in ("stable", "dev"):
                 raise RuntimeError("usage: framehands update-channel stable|dev")

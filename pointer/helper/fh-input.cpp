@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -20,9 +21,11 @@
 #include <thread>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <cstdlib>
 
@@ -38,8 +41,10 @@ using pointer_pose::GazeButton;
 using pointer_pose::GazeAim;
 using pointer_pose::GazeClick;
 using pointer_pose::GazeCursorDepth;
+using pointer_pose::GazeDepth;
 using pointer_pose::GazeHand;
 using pointer_pose::GazeScreenRay;
+using pointer_pose::GazeSurface;
 using pointer_pose::GrabPose;
 using pointer_pose::GrabSample;
 using pointer_pose::HandAim;
@@ -223,108 +228,235 @@ private:
 
 class GazeSurfaces {
 public:
-    struct Range {
-        std::optional<double> surface;
-        double searchDistance = pointer_pose::kGazeSearchDistance;
-    };
-
-    void Refresh(const std::vector<std::string> &keys, const std::vector<vr::VROverlayHandle_t> &observed) {
+    void Refresh(const std::vector<std::string> &keys, const std::vector<vr::VROverlayHandle_t> &observed, int64_t now) {
+        if (discovery_.valid() && discovery_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            auto listed = discovery_.get();
+            if (!listed.empty()) discovered_ = std::move(listed);
+        }
+        if (!discovery_.valid() && now >= nextDiscovery_) {
+            discovery_ = std::async(std::launch::async, DiscoverSteamPanels);
+            nextDiscovery_ = now + 15'000'000'000ll;
+        }
         panels_.clear();
         auto *overlays = vr::VROverlay();
-        const auto add = [&](vr::VROverlayHandle_t panel) {
-            if (panel == vr::k_ulOverlayHandleInvalid || !overlays->IsOverlayVisible(panel) ||
-                std::find(panels_.begin(), panels_.end(), panel) != panels_.end()) return;
+        const auto add = [&](vr::VROverlayHandle_t panel, std::string_view key) {
+            if (panel == vr::k_ulOverlayHandleInvalid || key == "framehands.gaze.dot" ||
+                key.find("system.cursor") == 0 || key.find("system.pointer") == 0 ||
+                std::any_of(panels_.begin(), panels_.end(), [=](const Panel &p) { return p.handle == panel; })) return;
+            // The window controls have useful planes even when they have no texture.
+            // The dashboard's frame.menu anchor is offset from the page itself.
+            const bool chrome = key.find("valve.steam.gamepadui.bar") == 0 ||
+                                key.find("valve.steam.gamepadui.floatingfooter") == 0 ||
+                                key.find("valve.steam.gamepadui.undock") == 0;
+            if (chrome || key == "valve.steam.gamepadui.main") {
+                uint32_t width = 0, height = 0;
+                if (chrome) overlays->GetOverlayTextureSize(panel, &width, &height);
+                panels_.push_back({panel, chrome && (!width || !height)});
+                return;
+            }
             vr::VROverlayInputMethod method = vr::VROverlayInputMethod_None;
             if ((overlays->GetOverlayInputMethod(panel, &method) == vr::VROverlayError_None &&
                  method == vr::VROverlayInputMethod_Mouse) || overlays->IsHoverTargetOverlay(panel))
-                panels_.push_back(panel);
+                panels_.push_back({panel, false});
         };
         const auto find = [&](const char *key) {
             vr::VROverlayHandle_t panel = vr::k_ulOverlayHandleInvalid;
-            if (overlays->FindOverlay(key, &panel) == vr::VROverlayError_None) add(panel);
+            if (overlays->FindOverlay(key, &panel) == vr::VROverlayError_None) add(panel, key);
         };
         for (const auto &key : keys) find(key.c_str());
-        for (const auto panel : observed) add(panel);
+        for (const auto &key : discovered_) find(key.c_str());
+        for (const auto panel : observed) {
+            char key[vr::k_unVROverlayMaxKeyLength]{};
+            overlays->GetOverlayKey(panel, key, sizeof key);
+            add(panel, key);
+        }
         for (const auto *key : {"system.dashboard", "system.dashboard.nowplaying",
                                 "system.dashboard.quicklaunch", "system.desktop", "system.keyboard",
-                                "valve.steam.gamepadui.keyboard"})
+                                "valve.steam.gamepadui.main", "valve.steam.gamepadui.keyboard",
+                                "valve.steam.gamepadui.bar", "valve.steam.gamepadui.floatingfooter",
+                                "valve.steam.gamepadui.undock"})
             find(key);
-        cursor_ = vr::k_ulOverlayHandleInvalid;
-        overlays->FindOverlay("system.pointer", &cursor_);
+        cursors_.fill(vr::k_ulOverlayHandleInvalid);
+        overlays->FindOverlay("system.cursor", &cursors_[0]);
+        overlays->FindOverlay("system.pointer", &cursors_[1]);
     }
 
-    Range Depth(AimRay ray, const vr::HmdMatrix34_t &rawHead,
-                vr::TrackedDeviceIndex_t pointer) const {
+    void ResetAim() {
+        tip_.reset();
+        hold_.Reset();
+    }
+
+    AimRay Tip(AimRay ray, std::optional<GazeDepth> depth) {
+        tip_ = GazeScreenRay(ray, depth);
+        return *tip_;
+    }
+
+    std::optional<GazeDepth> Depth(AimRay ray, const vr::HmdMatrix34_t &rawHead,
+                                   vr::TrackedDeviceIndex_t pointer, int64_t now) {
         auto *overlays = vr::VROverlay();
         auto *compositor = vr::VRCompositor();
         const auto raw = vr::TrackingUniverseRawAndUncalibrated;
+        std::array<std::optional<AimRay>, 3> rays;
+        rays[raw] = ray;
+        const auto inSpace = [&](vr::ETrackingUniverseOrigin space) -> std::optional<AimRay> {
+            if (space < 0 || size_t(space) >= rays.size()) return std::nullopt;
+            auto &converted = rays[space];
+            if (!converted) {
+                vr::TrackedDevicePose_t spaceHead{};
+                vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(space, 0, &spaceHead, 1);
+                if (!spaceHead.bPoseIsValid) return std::nullopt;
+                const auto &head = spaceHead.mDeviceToAbsoluteTracking;
+                converted = AimRay{Local(head, Unrotate(rawHead, ray.origin - Position(rawHead))),
+                                   Rotate(head, Unrotate(rawHead, ray.direction))};
+            }
+            return converted;
+        };
         vr::VROverlayIntersectionParams_t query{};
         query.eOrigin = compositor ? compositor->GetTrackingSpace() : raw;
-        vr::TrackedDevicePose_t spaceHead{};
-        AimRay queryRay = ray;
-        if (query.eOrigin != raw) {
-            vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(query.eOrigin, 0, &spaceHead, 1);
-            if (spaceHead.bPoseIsValid) {
-                const auto &head = spaceHead.mDeviceToAbsoluteTracking;
-                queryRay.origin = Local(head, Unrotate(rawHead, ray.origin - Position(rawHead)));
-                queryRay.direction = Rotate(head, Unrotate(rawHead, ray.direction));
-            } else query.eOrigin = raw;
-        }
+        const auto converted = inSpace(query.eOrigin);
+        if (!converted) query.eOrigin = raw;
+        const AimRay queryRay = converted.value_or(ray);
         query.vSource = {{float(queryRay.origin.x), float(queryRay.origin.y), float(queryRay.origin.z)}};
         query.vDirection = {{float(queryRay.direction.x), float(queryRay.direction.y), float(queryRay.direction.z)}};
-        std::optional<double> nearest;
-        vr::VROverlayHandle_t nearestPanel = vr::k_ulOverlayHandleInvalid;
-        for (const auto panel : panels_) {
+        std::optional<GazeDepth> nearest;
+        for (const auto &[panel, chrome] : panels_) {
+            if (!overlays->IsOverlayVisible(panel)) continue;
             vr::VROverlayIntersectionResults_t hit{};
-            if (overlays->ComputeOverlayIntersection(panel, &query, &hit) &&
-                std::isfinite(hit.fDistance) && hit.fDistance > 0 &&
-                (!nearest || hit.fDistance < *nearest) && overlays->IsOverlayVisible(panel)) {
-                nearest = hit.fDistance;
-                nearestPanel = panel;
+            if (!chrome && overlays->ComputeOverlayIntersection(panel, &query, &hit) &&
+                std::isfinite(hit.fDistance) && hit.fDistance > 0) {
+                if (!nearest || hit.fDistance < nearest->metres)
+                    nearest = GazeDepth{hit.fDistance, GazeSurface::Panel};
+            } else if (chrome) {
+                vr::ETrackingUniverseOrigin space{};
+                vr::HmdMatrix34_t transform{};
+                if (overlays->GetOverlayTransformAbsolute(panel, &space, &transform) != vr::VROverlayError_None) continue;
+                const auto local = inSpace(space);
+                if (!local) continue;
+                const auto &m = transform.m;
+                const auto depth = pointer_pose::GazePlaneDepth(*local, Position(transform), {m[0][2], m[1][2], m[2][2]}, 0.50);
+                if (depth && (!nearest || *depth < nearest->metres))
+                    nearest = GazeDepth{*depth, GazeSurface::Chrome};
             }
         }
-        if (nearest && overlays->IsHoverTargetOverlay(nearestPanel)) return {nearest};
-        // Scene-graph panels can expose only the compositor's native dot.
-        // Avoid a cursor from a physical controller, or one at an old aim.
-        if (pointer != vr::k_unTrackedDeviceIndexInvalid && overlays->GetPrimaryDashboardDevice() == pointer &&
-            cursor_ != vr::k_ulOverlayHandleInvalid && overlays->IsOverlayVisible(cursor_)) {
-            vr::ETrackingUniverseOrigin cursorSpace{};
-            vr::HmdMatrix34_t transform{};
-            if (overlays->GetOverlayTransformAbsolute(cursor_, &cursorSpace, &transform) == vr::VROverlayError_None) {
-                V cursor = Position(transform);
-                bool valid = true;
-                if (cursorSpace != raw) {
-                    if (cursorSpace != query.eOrigin)
-                        vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(cursorSpace, 0, &spaceHead, 1);
-                    valid = spaceHead.bPoseIsValid;
-                    if (valid) {
-                        const auto &head = spaceHead.mDeviceToAbsoluteTracking;
-                        cursor = Local(rawHead, Unrotate(head, cursor - Position(head)));
-                    }
+        // SteamVR can expose its hit before the underlying panel is known.
+        // Reject the native laser origin itself and stale hits from other aim.
+        if (tip_ && Dot(tip_->direction, ray.direction) > 0.999 &&
+            pointer != vr::k_unTrackedDeviceIndexInvalid && overlays->GetPrimaryDashboardDevice() == pointer) {
+            const double tipDepth = std::max(0.0, Dot(tip_->origin - ray.origin, ray.direction));
+            for (const auto cursor : cursors_) {
+                if (cursor == vr::k_ulOverlayHandleInvalid || !overlays->IsOverlayVisible(cursor)) continue;
+                vr::ETrackingUniverseOrigin space{};
+                vr::HmdMatrix34_t transform{};
+                if (overlays->GetOverlayTransformAbsolute(cursor, &space, &transform) != vr::VROverlayError_None) continue;
+                const auto local = inSpace(space);
+                const auto depth = local ? GazeCursorDepth(*local, Position(transform), tipDepth) : std::nullopt;
+                if (depth && (!nearest || nearest->surface == GazeSurface::Chrome || *depth <= nearest->metres + 0.03)) {
+                    nearest = GazeDepth{*depth, GazeSurface::Compositor};
+                    break;
                 }
-                const auto depth = valid ? GazeCursorDepth(ray, cursor) : std::nullopt;
-                if (depth && (!nearest || *depth <= *nearest + 0.006)) return {depth};
             }
         }
-        // The rearward search still intersects targets in front of the head.
-        // Stop short of any known panels behind the head so they can't take
-        // hover or receive a click meant for a screen in front.
-        Range result;
-        const V search = queryRay.origin - queryRay.direction * result.searchDistance;
-        query.vSource = {{float(search.x), float(search.y), float(search.z)}};
-        for (const auto panel : panels_) {
-            vr::VROverlayIntersectionResults_t hit{};
-            if (!overlays->ComputeOverlayIntersection(panel, &query, &hit)) continue;
-            const double clearance = pointer_pose::GazeRearClearance(hit.fDistance);
-            if (clearance < result.searchDistance && overlays->IsOverlayVisible(panel))
-                result.searchDistance = clearance;
-        }
-        return result;
+        return hold_.Step(ray, nearest, now);
     }
 
 private:
-    std::vector<vr::VROverlayHandle_t> panels_;
-    vr::VROverlayHandle_t cursor_ = vr::k_ulOverlayHandleInvalid;
+    struct Panel { vr::VROverlayHandle_t handle; bool chrome; };
+    std::vector<Panel> panels_;
+    std::array<vr::VROverlayHandle_t, 2> cursors_{};
+    std::optional<AimRay> tip_;
+    pointer_pose::GazeDepthHold hold_;
+    std::future<std::vector<std::string>> discovery_;
+    std::vector<std::string> discovered_;
+    int64_t nextDiscovery_ = 0;
+
+    static std::vector<std::string> DiscoverSteamPanels() {
+        std::vector<std::string> keys;
+        constexpr char command[] = "LD_LIBRARY_PATH=/opt/steamvr/bin/linuxarm64 timeout -k 1s 2s "
+                                   "/opt/steamvr/bin/linuxarm64/vrcmd --overlays 2>/dev/null";
+        FILE *listing = popen(command, "r");
+        if (!listing) return keys;
+        for (char line[1024]; std::fgets(line, sizeof line, listing);) {
+            // vrcmd lists hidden overlays too, so newly shown chrome can be picked up immediately.
+            constexpr std::string_view prefix = "'valve.steam.gamepadui.";
+            const std::string_view row(line);
+            if (row.substr(0, prefix.size()) != prefix || row.find("Thumbnail") != row.npos ||
+                row.find("Subview") != row.npos || keys.size() >= 64) continue;
+            const auto end = row.find('\'', 1);
+            if (end != row.npos && end < vr::k_unVROverlayMaxKeyLength) keys.emplace_back(row.substr(1, end - 1));
+        }
+        if (pclose(listing) != 0) keys.clear();
+        return keys;
+    }
+};
+
+class GazeDot {
+public:
+    void Place(AimRay ray, double depth, V viewer) {
+        if (!attempted_) Create();
+        if (handle_ == vr::k_ulOverlayHandleInvalid) return;
+        const double distance = std::clamp(depth - 0.006, 0.01, 15.0);
+        const V at = ray.origin + ray.direction * distance;
+        const auto rotation = AimRotation(at - viewer);
+        const V x = pointer_pose::Rotate(rotation, {1, 0, 0});
+        const V y = pointer_pose::Rotate(rotation, {0, 1, 0});
+        const V z = pointer_pose::Rotate(rotation, {0, 0, 1});
+        const vr::HmdMatrix34_t transform{{{float(x.x), float(y.x), float(z.x), float(at.x)},
+                                          {float(x.y), float(y.y), float(z.y), float(at.y)},
+                                          {float(x.z), float(y.z), float(z.z), float(at.z)}}};
+        auto *overlays = vr::VROverlay();
+        const float width = float(std::clamp(Length(at - viewer) * 0.0044, 0.0004, 0.067));
+        if (std::abs(width - width_) >= width * 0.025f &&
+            overlays->SetOverlayWidthInMeters(handle_, width) == vr::VROverlayError_None)
+            width_ = width;
+        if (!shown_ || Length(at - lastAt_) > 0.0005 || Length(viewer - lastViewer_) > 0.004) {
+            if (overlays->SetOverlayTransformAbsolute(handle_, vr::TrackingUniverseRawAndUncalibrated,
+                                                       &transform) != vr::VROverlayError_None) {
+                Hide();
+                return;
+            }
+            lastAt_ = at;
+            lastViewer_ = viewer;
+        }
+        if (!shown_) shown_ = overlays->ShowOverlay(handle_) == vr::VROverlayError_None;
+    }
+
+    void Hide() {
+        if (!shown_) return;
+        vr::VROverlay()->HideOverlay(handle_);
+        shown_ = false;
+    }
+
+    void Destroy() {
+        if (handle_ != vr::k_ulOverlayHandleInvalid) vr::VROverlay()->DestroyOverlay(handle_);
+        handle_ = vr::k_ulOverlayHandleInvalid;
+    }
+
+private:
+    vr::VROverlayHandle_t handle_ = vr::k_ulOverlayHandleInvalid;
+    bool attempted_ = false, shown_ = false;
+    float width_ = 0;
+    V lastAt_{}, lastViewer_{};
+
+    void Create() {
+        attempted_ = true;
+        auto *overlays = vr::VROverlay();
+        if (overlays->CreateOverlay("framehands.gaze.dot", "FrameHands gaze dot", &handle_) != vr::VROverlayError_None)
+            return;
+        overlays->SetOverlayInputMethod(handle_, vr::VROverlayInputMethod_None);
+        overlays->SetOverlayFlag(handle_, vr::VROverlayFlags_NoBackside, true);
+        overlays->SetOverlaySortOrder(handle_, 150);
+        constexpr int size = 32;
+        std::array<uint8_t, size * size * 4> pixels{};
+        for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
+            const double radius = std::hypot(x - (size - 1) / 2.0, y - (size - 1) / 2.0);
+            const int offset = (y * size + x) * 4;
+            const uint8_t shade = radius < 10.5 ? 246 : 32;
+            pixels[offset] = pixels[offset + 1] = pixels[offset + 2] = shade;
+            pixels[offset + 3] = uint8_t(255 * std::clamp(13.5 - radius, 0.0, 1.0));
+        }
+        if (overlays->SetOverlayRaw(handle_, pixels.data(), size, size, 4) != vr::VROverlayError_None)
+            Destroy();
+    }
 };
 }
 
@@ -413,6 +545,7 @@ int main() {
     bool twoFistMenu = framehands::TwoFistMenuEnabled();
     bool interactionEnabled = framehands::InteractionEnabled();
     GazeSurfaces gazeSurfaces;
+    GazeDot gazeDot;
     Controller controllers[vr::k_unMaxTrackedDeviceCount]{};
     bool floatPointer = handcut::Setting("HANDS_FLOATING_POINTER", "1") != "0";
     InteractionMode mode = ReadInteractionMode();
@@ -479,6 +612,8 @@ int main() {
         if (mode == InteractionMode::Gaze) releaseGrabLock();
         gazeAim.Reset();
         gazeClick.Reset();
+        gazeSurfaces.ResetAim();
+        gazeDot.Hide();
         if (showing) Send(fd, "hide");
         showing = false;
         claimAt = claimedAt = 0;
@@ -627,8 +762,14 @@ int main() {
                 continue;
             }
             const auto &m = hmd.mDeviceToAbsoluteTracking.m;
-            const PointerPose pose{Position(hmd.mDeviceToAbsoluteTracking), AimRotation({-m[0][2], -m[1][2], -m[2][2]})};
-            SendPoses(fd, pose, pose);
+            const auto head = HeadGazeRay(Position(hmd.mDeviceToAbsoluteTracking), {-m[0][2], -m[1][2], -m[2][2]});
+            if (!head) {
+                stopMenu();
+                continue;
+            }
+            const auto rotation = AimRotation(head->direction);
+            const V tip = mode == InteractionMode::Gaze ? GazeScreenRay(*head, std::nullopt).origin : head->origin;
+            SendPoses(fd, {tip, rotation}, {head->origin, rotation});
             if (!showing) showPointer(CheckGazeControllers(poses, controllers, now).freeSide, now);
             if (showing && !menuPressedAt && now >= claimAt && Send(fd, "btn system 1")) {
                 menuPressedAt = now;
@@ -679,15 +820,17 @@ int main() {
             const bool lockReady = grabLockAt && now - grabLockAt >= kGrabLockLeadNs;
             const auto cursor = gazeClick.Step(live, *head, pinch, ready, now, !dashboard, lockReady);
             if (now >= nextGazeSurfaces) {
-                gazeSurfaces.Refresh(overlayKeys, observedOverlays);
+                gazeSurfaces.Refresh(overlayKeys, observedOverlays, now);
                 nextGazeSurfaces = now + 150'000'000ll;
             }
-            const auto depth = gazeSurfaces.Depth(cursor.ray, hmd.mDeviceToAbsoluteTracking, physical.pointer);
-            const auto onScreen = GazeScreenRay(cursor.ray, depth.surface, depth.searchDistance);
+            const auto depth = gazeSurfaces.Depth(cursor.ray, hmd.mDeviceToAbsoluteTracking, physical.pointer, now);
+            const auto onScreen = gazeSurfaces.Tip(cursor.ray, depth);
             const auto rotation = AimRotation(cursor.ray.direction);
             SendPoses(fd, {onScreen.origin, rotation}, {cursor.deviceRay.origin, AimRotation(cursor.deviceRay.direction)});
             showPointer(physical.freeSide, now);
             claimPointer(now);
+            if (showing && !claimAt)
+                gazeDot.Place(cursor.ray, depth ? depth->metres : pointer_pose::kGazeFreeDepth, head->origin);
             if (cursor.lockMouse && !grabLockAt && Send(fd, "btn grab_lock 1")) grabLockAt = now;
             if (cursor.button == GazeButton::Down) Send(fd, "btn trigger 1");
             else if (cursor.button == GazeButton::Up) Send(fd, "btn trigger 0");
@@ -1050,6 +1193,7 @@ done:
     if (menuButtonDown) Send(fd, "btn system 0");
     releaseGrabLock();
     Send(fd, "hide");
+    gazeDot.Destroy();
     close(fd);
     vr::VR_Shutdown();
     return 0;

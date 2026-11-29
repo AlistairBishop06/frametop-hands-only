@@ -3,6 +3,7 @@
 #include "../config/ft_conf.h"
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -87,8 +88,32 @@ struct AdvancedOptions {
     }
 
     std::string Value(const AdvancedOption &option) const {
+        if (const auto queued = queued_.find(option.key); queued != queued_.end()) return queued->second;
         const auto value = values_.find(option.key);
         return value == values_.end() ? option.fallback : value->second;
+    }
+
+    bool HasQueuedPreview() const { return !queued_.empty(); }
+
+    void QueuePreview(const std::string &key, std::string value) {
+        if (!Connected() || !pending.empty()) return;
+        queued_[key] = std::move(value);
+        previewAt_ = std::max(std::chrono::steady_clock::now() + std::chrono::milliseconds(750), nextPreview_);
+        error.clear();
+        savedMessage.clear();
+    }
+
+    void Save() {
+        if (queued_.empty()) Send("save");
+        else {
+            saveAfterPreview_ = true;
+            SendPreview();
+        }
+    }
+
+    void Reset() {
+        queued_.clear();
+        Send("reset");
     }
 
     void Send(const std::string &command, std::string arguments = {}) {
@@ -106,6 +131,7 @@ struct AdvancedOptions {
     }
 
     void Cancel() {
+        queued_.clear();
         if (Connected()) Send("cancel");
         else open = false;
     }
@@ -115,6 +141,10 @@ struct AdvancedOptions {
             if (waitpid(child_, nullptr, WNOHANG) == child_) child_ = -1;
         }
         if (!Connected()) return false;
+        if (pending.empty() && editing.empty() && !queued_.empty() && std::chrono::steady_clock::now() >= previewAt_) {
+            SendPreview();
+            return true;
+        }
         char buf[256];
         const ssize_t count = recv(fd_, buf, sizeof buf, MSG_DONTWAIT);
         if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) return false;
@@ -135,7 +165,11 @@ struct AdvancedOptions {
         } else {
             error = reply.rfind("error\t", 0) == 0 ? reply.substr(6) : "Could not apply the preview.";
         }
+        const bool save = pending == "preview" && saveAfterPreview_ && reply == "ok";
+        if (pending == "preview") queued_.clear();
         pending.clear();
+        saveAfterPreview_ = false;
+        if (save) Send("save");
         return true;
     }
 
@@ -143,6 +177,10 @@ private:
     int fd_ = -1;
     pid_t child_ = -1;
     std::map<std::string, std::string> values_;
+    std::map<std::string, std::string> queued_;
+    std::chrono::steady_clock::time_point previewAt_{};
+    std::chrono::steady_clock::time_point nextPreview_{};
+    bool saveAfterPreview_ = false;
     std::string received_;
 
     void Refresh() {
@@ -150,10 +188,19 @@ private:
         for (const auto &[key, value] : ft_conf::Read(ft_conf::PreviewPath())) values_[key] = value;
     }
 
+    void SendPreview() {
+        std::string arguments;
+        for (const auto &[key, value] : queued_) arguments += "\t" + key + "\t" + value;
+        Send("preview", arguments);
+        nextPreview_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    }
+
     void Disconnect() {
         if (Connected()) close(fd_); // EOF restores saved settings, including after an overlay crash.
         fd_ = -1;
         received_.clear();
+        queued_.clear();
+        saveAfterPreview_ = false;
     }
 
     void LostConnection() {

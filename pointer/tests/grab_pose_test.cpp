@@ -224,22 +224,32 @@ static void CheckGaze() {
     const V hit = moved.origin + moved.direction * 0.9;
     const auto depth = GazeCursorDepth(moved, hit);
     assert(depth && std::abs(*depth - 0.9) < 1e-8);
-    assert(!GazeCursorDepth(moved, hit + V{0, 0.01, 0}));
+    assert(!GazeCursorDepth(moved, hit + V{0, 0.02, 0}));
     assert(!GazeCursorDepth(moved, moved.origin - moved.direction * 0.9));
-    const auto shortened = GazeScreenRay(moved, depth);
+    assert(!GazeCursorDepth(moved, hit, 0.895));
+    const GazeDepth exact{*depth, GazeSurface::Compositor};
+    const auto shortened = GazeScreenRay(moved, exact);
     // Moving the beam origin leaves the hit position and direction intact.
-    assert(Length(shortened.origin + shortened.direction * 0.025 - hit) < 1e-8);
+    assert(Length(shortened.origin + shortened.direction * 0.023 - hit) < 1e-8);
     const auto offScreen = GazeScreenRay(moved, std::nullopt);
-    assert(Length(offScreen.origin + offScreen.direction * kGazeSearchDistance - moved.origin) < 1e-8);
-    assert(Length(offScreen.origin + offScreen.direction * (kGazeSearchDistance + 0.9) - hit) < 1e-8);
-    // A panel behind the head limits the search. Panels in front of it
-    // still see the original gaze line.
-    const double rear = GazeRearClearance(1.7);
-    assert(std::abs(rear - 0.275) < 1e-8);
-    assert(GazeRearClearance(2.4) == kGazeSearchDistance);
-    const auto limited = GazeScreenRay(moved, std::nullopt, rear);
-    assert(Length(limited.origin + limited.direction * (rear + 0.9) - hit) < 1e-8);
-    assert(Length(GazeScreenRay(moved, 0.015).origin - moved.origin) == 0);
+    assert(Length(offScreen.origin + offScreen.direction * 0.35 - hit) < 1e-8);
+    assert(Dot(offScreen.origin - moved.origin, moved.direction) > 0.5);
+    const auto close = GazeScreenRay(moved, GazeDepth{0.015, GazeSurface::Panel});
+    assert(Length(close.origin + close.direction * 0.0075 - (moved.origin + moved.direction * 0.015)) < 1e-8);
+
+    const auto chrome = GazePlaneDepth(first, {0.1, 1.6, -1.15}, {0, 0, 1}, 0.5);
+    assert(chrome && std::abs(*chrome - 1.15) < 1e-8);
+    assert(!GazePlaneDepth(first, {0.6, 1.6, -1.15}, {0, 0, 1}, 0.5));
+    assert(!GazePlaneDepth(first, {0, 1.6, -1.15}, {0, 0, -1}, 0.5));
+    const auto overChrome = GazeScreenRay(first, GazeDepth{*chrome, GazeSurface::Chrome});
+    assert(std::abs(Dot(overChrome.origin - first.origin, first.direction) - 1.01) < 1e-8);
+    GazeDepthHold history;
+    constexpr int64_t start = 1'000'000'000;
+    history.Step(first, GazeDepth{1.15, GazeSurface::Panel}, start);
+    const auto momentaryMiss = history.Step(first, std::nullopt, start + 100'000'000);
+    assert(momentaryMiss && momentaryMiss->surface == GazeSurface::Recent && std::abs(momentaryMiss->metres - 1.15) < 1e-8);
+    assert(!history.Step(moved, std::nullopt, start + 110'000'000));
+    assert(!history.Step(first, std::nullopt, start + 300'000'000));
     GazeClick gaze;
     GazeHand hands[2]{};
     int64_t now = 1'000'000'000;

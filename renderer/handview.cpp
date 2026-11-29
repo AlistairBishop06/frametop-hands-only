@@ -29,7 +29,7 @@
 // fingertips' glow, and the outline smoothed.
 //
 // Room View: roomview.h. HANDS_ROOMVIEW=auto|on|off in ~/.config/framehands/config forces it.
-// Settings (~/.config/framehands/config): HANDS_VIEW_MODEL asset|babylon|mrtk3|godot|mrtk2|robot|capsules
+// Settings (~/.config/framehands/config): HANDS_VIEW_MODEL (config/hand-models.tsv)
 // (renderer/assets/hands/README.md), HANDS_VIEW_STYLE ghost|solid,
 // HANDS_VIEW_ROOMVIEW 1|0 (draw with Room View on too), HANDS_VIEW_SMOOTH 1|0 and HANDS_VIEW_HOLD S
 // (handhold.h: each frame blended in, a lost hand held still S seconds (3), a misread jump held off).
@@ -75,7 +75,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -140,6 +143,7 @@ attribute vec3 pos;       // the model's units (kPosStep)
 attribute vec3 nrm;
 attribute vec4 joints;
 attribute vec4 weights;
+attribute vec2 mapUV;
 uniform vec4 bones[75];   // 25 joints' 3x4 matrices, a row each
 uniform float posStep;
 uniform mat4 mvp;
@@ -151,6 +155,7 @@ varying vec3 vn;
 varying vec3 vv;
 varying float vback;
 varying float vtip;
+varying vec2 skinUV;
 vec3 apply(float j, vec4 p) {
     int k = int(j + 0.5) * 3;
     return vec3(dot(bones[k], p), dot(bones[k + 1], p), dot(bones[k + 2], p));
@@ -171,6 +176,25 @@ void main() {
     vv = eye - sp;
     vback = dot(wrist - sp, fwd);
     vtip = tipness(sp);
+    skinUV = mapUV;
+})";
+const char *kTexturedFs = R"(
+precision highp float;
+uniform sampler2D baseMap;
+uniform vec3 tint;
+uniform float body;
+varying vec3 vn;
+varying vec3 vv;
+varying float vback;
+varying vec2 skinUV;
+void main() {
+    vec3 n = normalize(vn), v = normalize(vv);
+    float facing = abs(dot(n, v));
+    float light = 0.72 + 0.28 * abs(dot(n, normalize(vec3(0.35, 0.8, 0.5))));
+    vec4 surface = texture2D(baseMap, skinUV);
+    vec3 rgb = surface.rgb * tint * light + 0.10 * pow(1.0 - facing, 2.4);
+    float fade = 1.0 - smoothstep(0.008, 0.032, vback);
+    gl_FragColor = vec4(rgb, surface.a * fade * mix(max(0.60, body), 0.96, 1.0 - facing));
 })";
 // The robot (handrobot.h): each vertex moved by its segment's matrix, its end-fixed ones along
 // the bone by its length (the shell's middle takes it up), the x and y scales on the palm.
@@ -283,15 +307,22 @@ uniform float fres;       // how strong the rim (fresnel)
 uniform float rimPow;     // and how tight to the edges
 uniform vec3 glow;        // the rim's colour
 uniform float tip;        // how much the fingertips glow
+uniform bool textured;    // the scratch buffer contains shaded colour and coverage
 varying vec2 uv;
-float hand(vec2 d) { return step(0.25, texture2D(tex, clamp(uv + d * texel, box.xy, box.zw)).a); }
+float hand(vec2 d) {
+    return step(textured ? 0.01 : 0.25, texture2D(tex, clamp(uv + d * texel, box.xy, box.zw)).a);
+}
 void main() {
     vec4 c = texture2D(tex, uv);
-    if (c.a < 0.25) discard;
+    if (c.a < (textured ? 0.01 : 0.25)) discard;
     float cov = 2.0;
     for (int i = 0; i < 8; ++i) {
         float a = float(i) * 0.7853982;
         cov += hand(vec2(cos(a), sin(a)) * 0.7);
+    }
+    if (textured) {
+        gl_FragColor = vec4(c.rgb, c.a * cov / 10.0);
+        return;
     }
     float rim = fres * pow(1.0 - c.r, rimPow);
     float t = tip * clamp(c.a * 2.0 - 1.0, 0.0, 1.0);
@@ -447,7 +478,7 @@ public:
               const Style &st);
     // ...or the model of that side, posed by `bones`.
     void DrawModel(Output &o, bool right, const handskin::Bones &bones, const handmesh::Quad &q, const double eyes[2][3],
-                   const float tips[15], const struct Cut &cut, const Style &st);
+                   const float tips[15], const struct Cut &cut, const Style &st, const float tint[3], bool wireframe);
     // ...or the robot, posed by `bones`.
     void DrawRobot(Output &o, const handrobot::Bones &bones, const handmesh::Quad &q, const double eyes[2][3], const Style &st);
     bool Passed(Output &o);
@@ -457,9 +488,9 @@ public:
 
 private:
     void Body(GLuint prog, const float tips[15]);
-    void Eyes(const handmesh::Quad &q, const double eyes[2][3], GLuint prog, GLsizei count);
+    void Eyes(const handmesh::Quad &q, const double eyes[2][3], GLuint prog, GLsizei count, GLenum mode = GL_TRIANGLES);
     void Cap(const handmesh::Quad &q, const double eyes[2][3], const Cut &cut);
-    void Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot = false);
+    void Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot = false, bool textured = false);
     int eye_ = 0;
     gbm_device *gbm_ = nullptr;
     EGLDisplay dpy_ = EGL_NO_DISPLAY;
@@ -467,6 +498,9 @@ private:
     std::vector<uint64_t> mods_;
     GLuint body_ = 0, skin_ = 0, robot_ = 0, robotRim_ = 0, robotVbo_ = 0, robotIbo_ = 0, cap_ = 0, rim_ = 0, scratchTex_ = 0, scratchDepth_ = 0, scratch_ = 0, vbo_ = 0, ibo_ = 0, quad_ = 0;
     GLuint modelVbo_[handasset::kModels][2] = {}, modelIbo_[handasset::kModels][2] = {};   // the models' hands, uploaded once
+    GLuint modelTexture_[handasset::kModels][2] = {}, textured_ = 0;
+    GLuint wireIbo_[2] = {};
+    GLsizei wireCount_[2] = {};
 };
 
 bool Gpu::Init(const std::vector<uint64_t> &modifiers, int eyePx) {
@@ -479,11 +513,12 @@ bool Gpu::Init(const std::vector<uint64_t> &modifiers, int eyePx) {
     if (!gpuctx::Open("handview", gbm_, egl, gpuctx::kDestroyImage, &dpy_, &ctx_)) return false;
     body_ = Program(kBodyVs, kBodyFs, {"pos", "nrm", "back"});
     skin_ = Program(kSkinVs, kBodyFs, {"pos", "nrm", "joints", "weights"});
+    textured_ = Program(kSkinVs, kTexturedFs, {"pos", "nrm", "joints", "weights", "mapUV"});
     cap_ = Program(kCapVs, kCapFs, {"pos"});
     rim_ = Program(kRimVs, kRimFs, {"pos"});
     robot_ = Program(kRobotVs, kRobotFs, {"pos", "nrm", "info"});
     robotRim_ = Program(kRimVs, kRobotRimFs, {"pos"});
-    if (!body_ || !skin_ || !cap_ || !rim_ || !robot_ || !robotRim_) return false;
+    if (!body_ || !skin_ || !textured_ || !cap_ || !rim_ || !robot_ || !robotRim_) return false;
     // the scratch buffer: both eyes side by side, with depth and stencil (the cap)
     glGenTextures(1, &scratchTex_);
     glBindTexture(GL_TEXTURE_2D, scratchTex_);
@@ -511,17 +546,54 @@ bool Gpu::Init(const std::vector<uint64_t> &modifiers, int eyePx) {
     // the model: positions, normals, joints, weights one after another, and the triangles
     glGenBuffers(2 * handasset::kModels, &modelVbo_[0][0]);
     glGenBuffers(2 * handasset::kModels, &modelIbo_[0][0]);
+    glGenBuffers(2, wireIbo_);
+    const auto assets = std::filesystem::read_symlink("/proc/self/exe").parent_path().parent_path() / "assets/hands";
     for (int k = 0; k < 2 * handasset::kModels; ++k) {
         const int model = k / 2, side = k % 2;
-        const handasset::Hand &a = handasset::kModel[model].hands[side];
-        const size_t n = size_t(a.verts), sizes[4] = {n * 6, n * 3, n * 4, n * 4};
+        const auto &definition = handasset::kModel[model];
+        const handasset::Hand &a = definition.hands[side];
+        const size_t n = size_t(a.verts), sizes[] = {n * 6, n * 3, n * 4, n * 4, a.uv ? n * 4 : 0};
         glBindBuffer(GL_ARRAY_BUFFER, modelVbo_[model][side]);
-        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(sizes[0] + sizes[1] + sizes[2] + sizes[3]), nullptr, GL_STATIC_DRAW);
-        const void *parts[4] = {a.pos, a.nrm, a.joints, a.weights};
+        const size_t uvOffset = (n * 17 + 1) & ~size_t(1);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(uvOffset + sizes[4]), nullptr, GL_STATIC_DRAW);
+        const void *parts[] = {a.pos, a.nrm, a.joints, a.weights, a.uv};
         size_t at = 0;
-        for (int k = 0; k < 4; ++k) glBufferSubData(GL_ARRAY_BUFFER, GLintptr(at), GLsizeiptr(sizes[k]), parts[k]), at += sizes[k];
+        for (int i = 0; i < (a.uv ? 5 : 4); ++i) {
+            if (i == 4) at = uvOffset;
+            glBufferSubData(GL_ARRAY_BUFFER, GLintptr(at), GLsizeiptr(sizes[i]), parts[i]);
+            at += sizes[i];
+        }
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, modelIbo_[model][side]);
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(a.tris * 3 * sizeof(uint16_t)), a.idx, GL_STATIC_DRAW);
+        if (definition.textureSize) {
+            const int size = definition.textureSize;
+            const auto path = assets / definition.name / (side ? "right.rgba" : "left.rgba");
+            std::ifstream file(path, std::ios::binary);
+            std::vector<uint8_t> rgba(size_t(size) * size * 4);
+            if (file.read(reinterpret_cast<char *>(rgba.data()), std::streamsize(rgba.size()))) {
+                glGenTextures(1, &modelTexture_[model][side]);
+                glBindTexture(GL_TEXTURE_2D, modelTexture_[model][side]);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, size, size, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            } else std::fprintf(stderr, "handview: missing colour map %s\n", path.c_str());
+        }
+        if (model == 0) {
+            std::vector<uint32_t> edges;
+            for (int tri = 0; tri < a.tris; ++tri) for (int i = 0; i < 3; ++i) {
+                const uint16_t from = a.idx[3 * tri + i], to = a.idx[3 * tri + (i + 1) % 3];
+                edges.push_back((uint32_t(std::min(from, to)) << 16) | std::max(from, to));
+            }
+            std::sort(edges.begin(), edges.end());
+            edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
+            std::vector<uint16_t> lines;
+            for (uint32_t edge : edges) lines.insert(lines.end(), {uint16_t(edge >> 16), uint16_t(edge)});
+            wireCount_[side] = GLsizei(lines.size());
+            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, wireIbo_[side]);
+            glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(lines.size() * sizeof(uint16_t)), lines.data(), GL_STATIC_DRAW);
+        }
     }
     // the robot: its vertices as they are (handrobot::Vertex), one mesh for both hands
     const handrobot::Mesh &r = handrobot::Model();
@@ -625,14 +697,14 @@ void Gpu::Body(GLuint prog, const float tips[15]) {
 }
 
 // Both eyes' halves of the body: `count` indices of what's bound.
-void Gpu::Eyes(const handmesh::Quad &q, const double eyes[2][3], GLuint prog, GLsizei count) {
+void Gpu::Eyes(const handmesh::Quad &q, const double eyes[2][3], GLuint prog, GLsizei count, GLenum mode) {
     for (int e = 0; e < 2; ++e) {
         float mvp[16];
         handmesh::EyeMatrix(q, eyes[e], 0.05, q.distance + 1.0, mvp);
         glViewport(e * eye_, 0, eye_, eye_);
         glUniformMatrix4fv(glGetUniformLocation(prog, "mvp"), 1, GL_FALSE, mvp);
         glUniform3f(glGetUniformLocation(prog, "eye"), float(eyes[e][0]), float(eyes[e][1]), float(eyes[e][2]));
-        glDrawElements(GL_TRIANGLES, count, GL_UNSIGNED_SHORT, nullptr);
+        glDrawElements(mode, count, GL_UNSIGNED_SHORT, nullptr);
     }
 }
 
@@ -656,16 +728,19 @@ void Gpu::Draw(Output &o, const handmesh::Mesh &m, const handmesh::Quad &q, cons
 }
 
 void Gpu::DrawModel(Output &o, bool right, const handskin::Bones &bones, const handmesh::Quad &q, const double eyes[2][3],
-                    const float tips[15], const Cut &cut, const Style &st) {
-    Body(skin_, tips);
+                    const float tips[15], const Cut &cut, const Style &st, const float tint[3], bool wireframe) {
+    const GLuint texture = modelTexture_[bones.model][right];
+    const GLuint shader = texture ? textured_ : skin_;
+    const bool cap = cut.ok && !texture && !wireframe;
+    Body(shader, tips);
     // the model's wrist: its heel fades out toward the tracked wrist, and the short cuff past it
     // isn't drawn (seen end on, with the hand pointing away, it would hide the hand)
-    glUniform2f(glGetUniformLocation(skin_, "fade"), kModelFade[0], kModelFade[1]);
-    glUniform1f(glGetUniformLocation(skin_, "open"), 1);
-    glUniform4fv(glGetUniformLocation(skin_, "bones"), 3 * handskin::kJoints, &bones.m[0][0]);
-    glUniform1f(glGetUniformLocation(skin_, "posStep"), handasset::kPosStep);
-    glUniform3fv(glGetUniformLocation(skin_, "wrist"), 1, bones.wrist);
-    glUniform3fv(glGetUniformLocation(skin_, "fwd"), 1, bones.fwd);
+    glUniform2f(glGetUniformLocation(shader, "fade"), kModelFade[0], kModelFade[1]);
+    glUniform1f(glGetUniformLocation(shader, "open"), 1);
+    glUniform4fv(glGetUniformLocation(shader, "bones"), 3 * handskin::kJoints, &bones.m[0][0]);
+    glUniform1f(glGetUniformLocation(shader, "posStep"), handasset::kPosStep);
+    glUniform3fv(glGetUniformLocation(shader, "wrist"), 1, bones.wrist);
+    glUniform3fv(glGetUniformLocation(shader, "fwd"), 1, bones.fwd);
     const handasset::Hand &a = handasset::kModel[bones.model].hands[right];
     const size_t n = size_t(a.verts);
     glBindBuffer(GL_ARRAY_BUFFER, modelVbo_[bones.model][right]);
@@ -675,8 +750,17 @@ void Gpu::DrawModel(Output &o, bool right, const handskin::Bones &bones, const h
     glVertexAttribPointer(1, 3, GL_BYTE, GL_TRUE, 0, reinterpret_cast<void *>(n * 6));
     glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_FALSE, 0, reinterpret_cast<void *>(n * 9));
     glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, reinterpret_cast<void *>(n * 13));
+    if (texture) {
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glUniform1i(glGetUniformLocation(shader, "baseMap"), 0);
+        glUniform3fv(glGetUniformLocation(shader, "tint"), 1, tint);
+        glUniform1f(glGetUniformLocation(shader, "body"), st.body);
+        glEnableVertexAttribArray(4);
+        glVertexAttribPointer(4, 2, GL_UNSIGNED_SHORT, GL_TRUE, 0, reinterpret_cast<void *>((n * 17 + 1) & ~size_t(1)));
+    }
     const GLsizei count = GLsizei(a.tris * 3);
-    if (cut.ok) {
+    if (cap) {
         // the cap's count first, on its own: every fragment drawn counts, in front or behind (with
         // the depth test on, the GPU may drop hidden ones before the stencil sees them), front
         // faces up, back faces down
@@ -686,16 +770,28 @@ void Gpu::DrawModel(Output &o, bool right, const handskin::Bones &bones, const h
         glStencilOpSeparate(GL_BACK, GL_KEEP, GL_KEEP, GL_DECR_WRAP);
         glDisable(GL_DEPTH_TEST);
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        Eyes(q, eyes, skin_, count);
+        Eyes(q, eyes, shader, count);
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glEnable(GL_DEPTH_TEST);
         glDisable(GL_STENCIL_TEST);
     }
-    Eyes(q, eyes, skin_, count);
+    if (wireframe) {
+        // Write the nearest surface to depth so the far side does not show through.
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(1, 1);
+        Eyes(q, eyes, shader, count);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthFunc(GL_LEQUAL);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, wireIbo_[right]);
+        Eyes(q, eyes, shader, wireCount_[right], GL_LINES);
+    } else Eyes(q, eyes, shader, count);
     for (int k = 1; k < 4; ++k) glDisableVertexAttribArray(k);
-    if (cut.ok) glEnable(GL_STENCIL_TEST), Cap(q, eyes, cut);
+    if (texture) glDisableVertexAttribArray(4);
+    if (cap) glEnable(GL_STENCIL_TEST), Cap(q, eyes, cut);
     glDisable(GL_STENCIL_TEST);
-    Rim(o, q, st);
+    Rim(o, q, st, false, texture != 0);
 }
 
 void Gpu::DrawRobot(Output &o, const handrobot::Bones &bones, const handmesh::Quad &q, const double eyes[2][3], const Style &st) {
@@ -743,7 +839,7 @@ void Gpu::Cap(const handmesh::Quad &q, const double eyes[2][3], const Cut &cut) 
 }
 
 // The rim pass, from the scratch buffer into the output; fenced.
-void Gpu::Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot) {
+void Gpu::Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot, bool textured) {
     glDisable(GL_DEPTH_TEST);
     glBindFramebuffer(GL_FRAMEBUFFER, o.fbo);
     glViewport(0, 0, 2 * eye_, eye_);
@@ -765,6 +861,7 @@ void Gpu::Rim(Output &o, const handmesh::Quad &q, const Style &st, bool robot) {
         glUniform4fv(glGetUniformLocation(prog, "opacity"), 1, st.opacity);
         glUniform2fv(glGetUniformLocation(prog, "shine"), 1, st.shine);
     } else {
+        glUniform1i(glGetUniformLocation(prog, "textured"), textured);
         glUniform1f(glGetUniformLocation(prog, "body"), st.body);
         glUniform3fv(glGetUniformLocation(prog, "base"), 1, st.base);
         glUniform1f(glGetUniformLocation(prog, "tip"), st.tip);
@@ -812,6 +909,7 @@ struct Side {
     Output out[3];
     int shown = -1, before = -1, drawing = -1;
     bool visible = false;
+    bool lookDirty = false;
     int64_t lastDraw = 0;
     uint64_t lastFrame = 0;
     double lastPalm[3] = {};
@@ -895,7 +993,7 @@ handcut::Hand DemoHand(const Mat &head, bool right, double t) {
 }
 
 // The settings that pick how a hand is drawn (HANDS_VIEW_*), and the live commands' changes.
-constexpr int kCapsules = -1, kRobot = -2;   // Look::model's that aren't handasset's
+constexpr int kCapsules = -1, kRobot = -2, kWireframe = -3, kNeon = -4;
 
 struct Look {
     int model = 0;              // the 3D model (handasset::kModel's), or kCapsules, kRobot
@@ -931,6 +1029,8 @@ Style Tinted(const Style &source, const std::string &name) {
 
 // A model's name (HANDS_VIEW_MODEL, the model command): one of handasset's, robot or capsules.
 bool ParseModel(const char *name, int &model) {
+    if (!std::strcmp(name, "wireframe")) { model = kWireframe; return true; }
+    if (!std::strcmp(name, "neon")) { model = kNeon; return true; }
     const int k = !std::strcmp(name, "capsules") ? kCapsules : !std::strcmp(name, "robot") ? kRobot : handskin::FindModel(name);
     if (k == -1 && std::strcmp(name, "capsules")) return false;
     model = k;
@@ -940,10 +1040,15 @@ bool ParseModel(const char *name, int &model) {
 std::string ModelNames() {
     std::string s;
     for (const handasset::Model &m : handasset::kModel) s += std::string(m.name) + "|";
-    return s + "robot|capsules";
+    return s + "robot|capsules|wireframe|neon";
 }
 
-const char *ModelName(int model) { return model == kRobot ? "robot" : model < 0 ? "capsules" : handasset::kModel[model].name; }
+const char *ModelName(int model) {
+    if (model == kRobot) return "robot";
+    if (model == kWireframe) return "wireframe";
+    if (model == kNeon) return "neon";
+    return model < 0 ? "capsules" : handasset::kModel[model].name;
+}
 
 Look ReadLook(std::string &log) {
     Look k;
@@ -969,12 +1074,23 @@ bool Prepare(const Look &look, const handcut::Hand &h, const double headPos[3], 
         handrobot::Points(robot, 4, mesh);
         return handmesh::Place(mesh, eyes, 0.05, q);
     }
-    if (look.model >= 0) {
-        if (!handskin::Pose(look.model, h, bones)) return false;
+    if (look.model >= 0 || look.model == kWireframe) {
+        if (!handskin::Pose(look.model == kWireframe ? 0 : look.model, h, bones)) return false;
         handskin::Points(h.right, bones, 3, mesh);   // a third of the vertices: the square has a margin
         return handmesh::Place(mesh, eyes, 0.05, q);
     }
-    handmesh::Build(h, headPos, mesh);
+    if (look.model == kNeon) {
+        mesh.clear();
+        for (int j = 1; j < 21; ++j) {
+            const int parent = j % 4 == 1 ? 0 : j - 1;
+            handcut::Capsule bone{};
+            std::copy_n(h.p[parent], 3, bone.a);
+            std::copy_n(h.p[j], 3, bone.b);
+            bone.ra = 0.00165f;
+            bone.rb = j % 4 ? 0.0023f : 0.0031f;
+            handmesh::AddCapsule(bone, mesh);
+        }
+    } else handmesh::Build(h, headPos, mesh);
     return handmesh::Place(mesh, eyes, 0.04, q);
 }
 
@@ -1050,13 +1166,33 @@ Style Flashed(const Style &st, float f) {
 
 void Render(Gpu &gpu, Output &o, const Look &look, const handcut::Hand &h, const handmesh::Mesh &mesh,
             const handskin::Bones &bones, const handrobot::Bones &robot, const handmesh::Quad &q, const double eyes[2][3]) {
-    const Style coloured = Tinted(*look.style, look.colour);
+    Style preset = *look.style;
+    const std::string_view name = ModelName(look.model);
+    if (look.model == kNeon || look.model == kWireframe) {
+        preset.base[0] = 0.18f; preset.base[1] = 0.94f; preset.base[2] = 0.90f;
+        preset.body = 0.91f;
+        preset.shade = 0.18f;
+    } else if (name == "fingerless") {
+        preset.base[0] = 0.14f; preset.base[1] = 0.19f; preset.base[2] = 0.24f;
+        preset.glow[0] = 0.34f; preset.glow[1] = 0.53f; preset.glow[2] = 0.66f;
+        preset.body = std::max(preset.body, 0.75f);
+        preset.tip = 0;
+    } else if (name == "oculus") {
+        preset.base[0] = 0.87f; preset.base[1] = 0.73f; preset.base[2] = 0.60f;
+    }
+    const Style coloured = Tinted(preset, look.colour);
     if (look.model == kRobot) return gpu.DrawRobot(o, robot, q, eyes, coloured);
     float tips[15];
     for (int f = 0; f < 5; ++f)
         for (int i = 0; i < 3; ++i) tips[3 * f + i] = h.p[4 + 4 * f][i];
-    if (look.model >= 0) gpu.DrawModel(o, h.right, bones, q, eyes, tips, CutOf(mesh, bones), coloured);
-    else gpu.Draw(o, mesh, q, eyes, tips, coloured);
+    if (look.model >= 0 || look.model == kWireframe) {
+        const auto *colour = FindColour(look.colour);
+        const float white[3] = {1, 1, 1};
+        const float *tint = colour && look.colour != "white" ? colour->rgb : white;
+        const bool wireframe = look.model == kWireframe;
+        const bool cap = !wireframe && handasset::kModel[bones.model].textureSize == 0;
+        gpu.DrawModel(o, h.right, bones, q, eyes, tips, cap ? CutOf(mesh, bones) : Cut{}, coloured, tint, wireframe);
+    } else gpu.Draw(o, mesh, q, eyes, tips, coloured);
 }
 
 // --snapshot: demo poses of both hands drawn offscreen into a PNG, then the cost of drawing.
@@ -1165,6 +1301,7 @@ int main(int argc, char **argv) {
     Look look = ReadLook(lookLog);
     if (!lookLog.empty()) std::fprintf(stderr, "%s\n", lookLog.c_str());
     if (snapshot) return Snapshot(snapshot, res, seconds > 0 ? seconds : 5, look);
+    std::string configuredModel = handcut::Setting("HANDS_VIEW_MODEL", "asset");
 
     const int sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     {
@@ -1243,7 +1380,13 @@ int main(int argc, char **argv) {
             const std::string colour = handcut::Setting("HANDS_VIEW_COLOUR", "white");
             if (FindColour(colour) && colour != look.colour) {
                 look.colour = colour;
-                for (Side &s : sides) s.lastFrame = ~uint64_t(0);
+                for (Side &s : sides) s.lookDirty = true;
+            }
+            const auto model = handcut::Setting("HANDS_VIEW_MODEL", "asset");
+            if (model != configuredModel) {
+                configuredModel = model;
+                if (ParseModel(model.c_str(), look.model))
+                    for (Side &s : sides) s.lookDirty = true;
             }
             const int level = std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
             holdK.blendMinMs = 5.0 + 0.22 * level;
@@ -1391,7 +1534,7 @@ int main(int argc, char **argv) {
             const bool flashing = (flash > 0 || s.flash > 0) && now - s.lastDraw >= 20'000'000;
             const bool held = s.hold.frozen();
             const bool want = (frame != s.lastFrame && !held) || (moved > 0.003 && now - s.lastDraw >= 20'000'000) ||
-                              (s.hold.blending(now) && now - s.lastDraw >= 15'000'000) || !s.visible || flashing;
+                              (s.hold.blending(now) && now - s.lastDraw >= 15'000'000) || !s.visible || flashing || s.lookDirty;
             if (!want) continue;
             if (s.drawing >= 0) {   // the GPU is still on the last one
                 s.busy += s.visible;
@@ -1414,6 +1557,7 @@ int main(int argc, char **argv) {
             }
             s.flash = flash;
             s.drawing = pick, s.drawnAt = MonoNs();
+            s.lookDirty = false;
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             ++s.draws, s.cpuMs += ms, s.worstMs = std::max(s.worstMs, ms);
             s.lastFrame = frame, s.lastDraw = now;

@@ -19,14 +19,16 @@ struct Hand {
     const uint8_t *weights;   // verts x 4: their weights, out of 255 (they add up to 255)
     const uint16_t *idx;      // tris x 3
     float bind[kJoints][3];   // the joints in the bind pose, metres
+    const uint16_t *uv;       // optional packed UVs, out of 65535
 };
 
 struct Model {
     const char *name;   // HANDS_VIEW_MODEL
     Hand hands[2];      // left, right
+    int textureSize;    // side of the optional RGBA8 colour maps
 };
 
-constexpr int kModels = 5;
+constexpr int kModels = 10;
 extern const Model kModel[kModels];
 
 }  // namespace handasset

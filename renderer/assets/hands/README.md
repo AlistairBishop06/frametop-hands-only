@@ -9,14 +9,14 @@ FrameHands' overlay draws your hands with one of these (`HANDS_VIEW_MODEL` in `~
 | `mrtk3` | [mrtk3/](mrtk3/README.md) (right; the left mirrored) | MRTK3's OpenXR hand | BSD-3-Clause, (c) 2025 Mixed Reality Toolkit Contributors | 1399, 2794 |
 | `godot` | [godot/](godot/README.md) | Godot XR Tools' hands, by DigitalN8m4r3 (Miodrag Sejic) | CC0 1.0 | 1764, 3052 |
 | `mrtk2` | [mrtk2/](mrtk2/README.md) | MRTK2's rigged hand | MIT, (c) Microsoft Corporation | 1334, 2664 |
+| `valve` | [valve/](valve/README.md) | Valve's textured VR gloves | BSD-3-Clause, (c) Valve Corporation | 3028 vertices |
+| `ultraleap` | [ultraleap/](ultraleap/README.md) | Ultraleap's low-poly rigged hands | Apache-2.0, (c) Ultraleap Limited | 808 triangles |
+| `oculus` | [oculus/](oculus/README.md) | WebXR Input Profiles' `oculus-hand` | MIT | 1360 vertices |
+| `sharpa` | [sharpa/](sharpa/README.md) | Sharpa Wave from MuJoCo Menagerie | Apache-2.0 | Simplified mechanical pieces |
 
 `renderer/tools/hand-asset.py` maps each one's skeleton onto WebXR's 25 hand joints (the names it takes are in its MODELS) and turns them all into `handasset.cpp` (with `renderer/handasset.h` declaring it), which the FrameHands overlay compiles in once (`renderer/handskin.h` poses them). `renderer/build.sh` makes the data file in `renderer/build/` each build; run the script again after changing these files, for the header. `renderer/tools/hand-glb-clean.py` rewrote the converted ones (each README says how).
 
-`HANDS_VIEW_MODEL=robot` isn't here: it's built in code from the tracked skeleton (`renderer/handrobot.cpp`).
-
-Robot hands looked at on 2026-10-09, none taken. MuJoCo Menagerie's `shadow_hand` (Apache-2.0, from Shadow Robot Company; a rigid OBJ part per finger segment, five fingers) has the right licence and parts, but about 51,000 triangles without the forearm (each fingertip about 5,000), so it would need decimating to a tenth, its MJCF body transforms turned into bone-bound parts, and its proportions aren't a human hand's. Menagerie's `tetheria_aero_hand_open` and `sharpa_wave` (Apache-2.0) are segmented too but heavier (STL, no normals); `leap_hand` (MIT) and `wonik_allegro` (BSD) have four fingers. Quaternius' 2018 "Animated LowPoly Robot" (CC0 on OpenGameArt) has a mitten hand with three finger bones, and Quaternius' current licence forbids redistributing its packs. Kenney, Poly Pizza, OpenGameArt and itch.io had no finger-rigged robot hand; Sketchfab needs a login to download; InMoov is non-commercial.
-
-Not taken: Ultraleap's hands (Apache-2.0; GenericHand is left only with a forearm, 4350 triangles; LowPoly is faceted), MRTK2's hand coach (21 joints, no tips, unshared vertices), Meta's hands (as in A-Frame's and three.js's older examples) and MANO (non-commercial).
+`robot` and `capsules` are built in code from the tracked hand. `neon` draws the tracked skeleton, `wireframe` outlines the generic hand's mesh, and `fingerless` derives its glove from the same MIT-licensed mesh. The dashboard's **Hand models** gallery includes all of these and the asset presets.
 
 ## asset: generic-hand
 
@@ -29,4 +29,4 @@ Not taken: Ultraleap's hands (Apache-2.0; GenericHand is left only with a forear
 
 Each is one skinned mesh (1360 vertices, 2314 triangles, up to four joints per vertex) on the 25 WebXR hand joints (wrist, thumb metacarpal to tip, and metacarpal to tip for each finger), in metres. The two are separate meshes, not one mirrored, and their nodes' default poses differ from the bind pose (the bind pose comes from the inverse bind matrices).
 
-Not used: the other hand profiles in that repository (`oculus-hand`, `generic-fixed-hand`).
+The gallery also includes the `oculus-hand` profile.
