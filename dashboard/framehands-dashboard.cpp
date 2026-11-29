@@ -7,6 +7,7 @@
 #include "game_scene.h"
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -21,6 +22,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -61,9 +63,11 @@ constexpr Box kColour{80, 1102, 1200, 1182};
 constexpr Box kStable{780, 1306, 982, 1370};
 constexpr Box kDev{986, 1306, 1188, 1370};
 constexpr Box kUpdate{844, 1425, 1192, 1501};
+constexpr auto kUpdateCheckInterval = std::chrono::minutes(15);
 constexpr int kSliderLeft = 88, kSliderRight = 1192;
 std::vector<uint8_t> pixels(W * H * 4);
 std::string updateStatus = "CHECK FOR UPDATES";
+bool automaticUpdateStatus = false;
 std::string handColour = "white";
 std::string updateChannel = "stable";
 constexpr const char *kColourNames[] = {"red", "orange", "yellow", "green", "blue", "purple", "black", "white"};
@@ -213,6 +217,28 @@ void ReadUpdateStatus() {
     if (std::getline(in, line) && !line.empty()) updateStatus = line;
 }
 
+pid_t CheckForNewRelease(const std::string &channel, int &output) {
+    const std::string updater = Updater().string();
+    int result[2];
+    if (pipe2(result, O_CLOEXEC) != 0) return -1;
+    const pid_t child = fork();
+    if (child == 0) {
+        close(result[0]);
+        if (result[1] == STDOUT_FILENO) {
+            if (fcntl(STDOUT_FILENO, F_SETFD, 0) < 0) _exit(127);
+        } else {
+            if (dup2(result[1], STDOUT_FILENO) < 0) _exit(127);
+            close(result[1]);
+        }
+        execlp("python3", "python3", updater.c_str(), "notify", channel.c_str(), (char *)nullptr);
+        _exit(127);
+    }
+    close(result[1]);
+    if (child > 0) output = result[0];
+    else close(result[0]);
+    return child;
+}
+
 bool Enabled() {
     const char *home = std::getenv("HOME");
     if (!home) return false;
@@ -338,7 +364,7 @@ void PaintGestures() {
     TextAt(1172, 65, "x", 48, ink);
     RoundRect(kTwoFistMenu, 24, {26,34,39});
     TextAt(88, 218, "Two-fist SteamVR menu", 32, ink);
-    TextAt(88, 268, "Make a fist with both hands and hold briefly to open or close the menu.", 24, muted);
+    TextAt(88, 268, "Make a fist with both hands and hold for around 1 second to open or close the menu.", 24, muted);
     TextAt(88, 310, "Open both hands before repeating.", 22, muted);
     Toggle(1048, 213, twoFistMenu);
 }
@@ -419,6 +445,12 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
     }
     TextAt(56, 49, "FrameHands", 46, ink);
     TextAt(56, 113, "Hand tracking for Steam Frame", 24, muted);
+    const bool available = updateStatus.rfind("AVAILABLE ", 0) == 0;
+    if (available && automaticUpdateStatus) {
+        RoundRect({832, 68, 1118, 124}, 16, {39,69,64});
+        Circle(858, 96, 5, teal);
+        TextAt(876, 80, "Update available", 24, teal);
+    }
     RoundRect(kClose, 20, {39,49,55});
     TextAt(1172, 65, "x", 48, ink);
 
@@ -489,7 +521,6 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
     TextAt(837, 1318, "Stable", 28, updateChannel == "stable" ? ink : muted);
     TextAt(1052, 1318, "Dev", 28, updateChannel == "dev" ? ink : muted);
     Rect(88, 1396, 1192, 1397, {52,65,71});
-    const bool available = updateStatus.rfind("AVAILABLE ", 0) == 0;
     const std::string title = failed ? "Update failed" : available ? "Update available" :
         updateStatus == "CHECKING" ? "Checking for updates" :
         updateStatus.rfind("ERROR", 0) == 0 ? "Update check failed" :
@@ -625,8 +656,20 @@ int main(int argc, char **argv) {
     bool sliding = false, updateChild = false, awaitingPassword = false;
     std::string updateVersion;
     pid_t child = -1;
+    pid_t updateCheck = -1;
+    int checkOutput = -1;
+    std::string checkChannel;
     auto next = std::chrono::steady_clock::now();
     auto nextSliderDraw = next;
+    auto nextUpdateCheck = next;
+    auto refreshUpdateChannel = [&](const std::string &channel) {
+        if (channel == updateChannel) return;
+        updateChannel = channel;
+        checkChannel.clear();
+        nextUpdateCheck = std::chrono::steady_clock::now();
+        automaticUpdateStatus = false;
+        if (updateStatus != "RESTART HEADSET") updateStatus = "CHECK FOR UPDATES";
+    };
     Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
     vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
     // Opening FrameHands from + selects this panel immediately.
@@ -781,6 +824,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (kStable.Contains(x, y) || kDev.Contains(x, y)) {
+                    if (awaitingPassword) continue;
                     const std::string target = kDev.Contains(x, y) ? "dev" : "stable";
                     if (target != updateChannel) {
                         child = fork();
@@ -790,13 +834,16 @@ int main(int argc, char **argv) {
                             _exit(127);
                         }
                         busy = child > 0; failed = child < 0;
-                        if (busy) { updateChannel = target; updateStatus = "CHECK FOR UPDATES"; }
                         Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
                         vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
                     }
                     continue;
                 }
                 if (kUpdate.Contains(x, y)) {
+                    if (awaitingPassword) continue;
+                    checkChannel.clear();
+                    automaticUpdateStatus = false;
+                    nextUpdateCheck = std::chrono::steady_clock::now() + kUpdateCheckInterval;
                     const bool install = updateStatus.rfind("AVAILABLE ", 0) == 0;
                     const std::string version = install ? updateStatus.substr(10) : "";
                     if (install) {
@@ -914,7 +961,7 @@ int main(int argc, char **argv) {
                 pausedState = GamePaused();
                 smoothness = Smoothness();
                 handColour = HandColour();
-                updateChannel = UpdateChannel();
+                refreshUpdateChannel(UpdateChannel());
                 Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
                 vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
             }
@@ -937,12 +984,46 @@ int main(int argc, char **argv) {
                 twoFistMenu = currentTwoFistMenu;
                 gamePause = currentGamePause; pausedState = currentPaused; smoothness = currentSmooth;
                 handColour = currentColour;
-                updateChannel = currentChannel;
+                refreshUpdateChannel(currentChannel);
                 Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
                 vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
             }
         }
+        if (updateCheck > 0) {
+            int status = 0;
+            const pid_t done = waitpid(updateCheck, &status, WNOHANG);
+            if (done > 0 || (done < 0 && errno != EINTR)) {
+                if (done > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+                    checkChannel == updateChannel && checkChannel == UpdateChannel()) {
+                    char buffer[128];
+                    const ssize_t count = read(checkOutput, buffer, sizeof buffer);
+                    if (count > 0 && buffer[count - 1] == '\n') {
+                        const std::string result(buffer, count - 1);
+                        if (result.rfind("AVAILABLE ", 0) == 0 ||
+                            (result == "UP TO DATE" &&
+                             (automaticUpdateStatus || updateStatus == "CHECK FOR UPDATES"))) {
+                            updateStatus = result;
+                            automaticUpdateStatus = true;
+                            Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
+                            vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                        }
+                    }
+                }
+                close(checkOutput);
+                updateCheck = -1;
+            }
+        }
+        if (wasActive && updateCheck < 0 && !busy && !awaitingPassword && updateStatus != "RESTART HEADSET" &&
+            std::chrono::steady_clock::now() >= nextUpdateCheck) {
+            checkChannel = updateChannel;
+            updateCheck = CheckForNewRelease(checkChannel, checkOutput);
+            nextUpdateCheck = std::chrono::steady_clock::now() + kUpdateCheckInterval;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    if (updateCheck > 0) {
+        kill(updateCheck, SIGTERM);
+        close(checkOutput);
     }
     calibration.End();
     vr::VROverlay()->DestroyOverlay(mainOverlay);

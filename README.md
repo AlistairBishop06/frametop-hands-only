@@ -30,7 +30,7 @@ cd frametop-hands-only
 ./install.sh
 ```
 
-Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases, then select **Check for Updates**.
+Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases. The dashboard shows a notice when a newer build is available.
 
 ## Uninstall
 

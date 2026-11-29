@@ -66,11 +66,11 @@ def latest(selected_channel):
     return tag, assets
 
 
-def newer(tag, selected_channel):
+def newer(tag, selected_channel, *, allow_rollback=True):
     installed = (APP / ".framehands-release-tag")
     current = installed.read_text().strip() if installed.exists() else ""
     # Switching back to Stable intentionally offers the latest stable build.
-    if selected_channel == "stable" and "-dev." in current:
+    if allow_rollback and selected_channel == "stable" and "-dev." in current:
         return True
     return version(current) is None or version(tag) > version(current)
 
@@ -111,9 +111,13 @@ def install(tag, assets):
 
 
 def main():
+    automatic = len(sys.argv) == 3 and sys.argv[1] == "notify" and sys.argv[2] in ("stable", "dev")
     try:
-        selected_channel = channel()
+        selected_channel = sys.argv[2] if automatic else channel()
         tag, assets = latest(selected_channel)
+        if automatic:
+            print("AVAILABLE " + tag if newer(tag, selected_channel, allow_rollback=False) else "UP TO DATE")
+            return 0
         if not newer(tag, selected_channel):
             report("UP TO DATE")
             return 0
@@ -122,9 +126,13 @@ def main():
             return 0
         if len(sys.argv) == 3 and sys.argv[1] == "install" and sys.argv[2] == tag:
             return install(tag, assets)
-        raise ValueError("usage: framehands-updater.py check|install <version>")
+        raise ValueError("usage: framehands-updater.py check|notify <stable|dev>|install <version>")
     except Exception as exc:
-        report("ERROR " + str(exc)[:80])
+        error = "ERROR " + str(exc)[:80]
+        if automatic:
+            print(error, file=sys.stderr)
+        else:
+            report(error)
         return 1
 
 
