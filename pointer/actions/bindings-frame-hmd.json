@@ -1,0 +1,12 @@
+{
+  "action_manifest_version": 0,
+  "controller_type": "frame_hmd",
+  "name": "FrameHands eye aim",
+  "bindings": {
+    "/actions/framehands_gaze": {
+      "eyetracking": [
+        { "path": "/user/head/eyetracking", "output": "/actions/framehands_gaze/in/aim" }
+      ]
+    }
+  }
+}

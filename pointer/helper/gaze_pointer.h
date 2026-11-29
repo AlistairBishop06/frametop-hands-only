@@ -10,6 +10,18 @@ inline std::optional<AimRay> HeadGazeRay(V head, V forward) {
     return AimRay{head, forward * (1.0 / length)};
 }
 
+inline std::optional<AimRay> EyeGazeRay(AimRay head, V origin, V target) {
+    const V offset = origin - head.origin;
+    const double fromHead = Length(offset);
+    const V sightline = target - origin;
+    const double distance = Length(sightline);
+    if (!std::isfinite(fromHead) || fromHead > 0.25 || !std::isfinite(distance) || distance < 0.001)
+        return std::nullopt;
+    const V direction = sightline * (1.0 / distance);
+    if (Dot(direction, head.direction) < 0.25) return std::nullopt;
+    return AimRay{origin, direction};
+}
+
 inline std::optional<double> GazeCursorDepth(AimRay ray, V cursor) {
     const V delta = cursor - ray.origin;
     const double depth = Dot(delta, ray.direction);
@@ -46,6 +58,46 @@ inline AimRay BlendGazeRay(AimRay from, AimRay to, double fraction) {
             length > 1e-6 ? direction * (1.0 / length) : to.direction};
 }
 
+class GazeAim {
+public:
+    bool UsingEyes() const { return eye_.has_value(); }
+    void Reset() { *this = {}; }
+
+    AimRay Step(AimRay head, const std::optional<AimRay> &sample, int64_t now) {
+        constexpr int64_t kAcquireNs = 55'000'000;
+        constexpr int64_t kBlinkHoldNs = 180'000'000;
+        if (lastValid_ && now - lastValid_ >= kBlinkHoldNs) eye_.reset();
+        if (!sample) {
+            validSince_ = 0;
+            return eye_.value_or(head);
+        }
+        if (!validSince_ || now - lastValid_ > 80'000'000) validSince_ = now;
+        const double dt = std::clamp((now - lastValid_) / 1e9, 0.0, 0.04);
+        lastValid_ = now;
+        if (eye_) {
+            // Smooth small fluctuations in room space while letting
+            // deliberate shifts of attention move the cursor quickly.
+            const double change = Length(sample->direction - eye_->direction);
+            const double hz = 6.0 + std::clamp((change - 0.025) * 200.0, 0.0, 26.0);
+            *eye_ = BlendGazeRay(*eye_, *sample, -std::expm1(-6.283185307179586 * hz * dt));
+        } else if (now - validSince_ >= kAcquireNs) {
+            eye_ = sample;
+        }
+        return eye_.value_or(head);
+    }
+
+private:
+    std::optional<AimRay> eye_;
+    int64_t validSince_ = 0, lastValid_ = 0;
+};
+
+inline AimRay FollowHead(AimRay grabbed, AimRay initialHead, AimRay head) {
+    const Quaternion turn = AimRotation(head.direction) * AimRotation(initialHead.direction).Conjugate();
+    // Preserve the offset at which the eyes selected the window. Turning
+    // the head carries that ray without recentering it at the start of a drag.
+    return {head.origin + Rotate(turn, grabbed.origin - initialHead.origin), Rotate(turn, grabbed.direction)};
+}
+
 struct GazeHand {
     uint32_t begins = 0;
     uint32_t id = 0;
@@ -68,7 +120,7 @@ public:
     bool Pressed() const { return pressedAt_ != 0; }
     void Reset() { *this = {}; }
 
-    GazeCursor Step(AimRay live, const GazeHand (&hands)[2], bool pointerReady, int64_t now,
+    GazeCursor Step(AimRay live, AimRay head, const GazeHand (&hands)[2], bool pointerReady, int64_t now,
                     bool floating = false, bool lockReady = false) {
         constexpr int64_t kFreshNs = 300'000'000;
         constexpr int64_t kPendingNs = 600'000'000;
@@ -116,11 +168,11 @@ public:
                 } else {
                     lockMouse = locked_;
                     if (!released) {
-                        if (!dragStartedAt_ && heldFor >= kDragStartNs && AimMoved(heldRay_, live))
+                        if (!dragStartedAt_ && heldFor >= kDragStartNs && AimMoved(pressHead_, head))
                             dragStartedAt_ = now;
                         if (dragStartedAt_) {
                             const double fraction = std::min(double(now - dragStartedAt_) / kDragBlendNs, 1.0);
-                            heldRay_ = BlendGazeRay(pressRay_, live, fraction);
+                            heldRay_ = BlendGazeRay(pressRay_, FollowHead(pressRay_, pressHead_, head), fraction);
                         }
                     }
                 }
@@ -132,6 +184,7 @@ public:
                         button = GazeButton::Down;
                         pressedAt_ = now;
                         pressRay_ = heldRay_;
+                        pressHead_ = head;
                         locked_ = lockMouse;
                     }
                 }
@@ -143,7 +196,7 @@ public:
 
 private:
     std::optional<AimRay> lastRay_;
-    AimRay heldRay_{}, pressRay_{}, releasedRay_{};
+    AimRay heldRay_{}, pressRay_{}, pressHead_{}, releasedRay_{};
     uint32_t begins_[2]{}, handId_ = 0;
     int owner_ = -1;
     bool locked_ = false;

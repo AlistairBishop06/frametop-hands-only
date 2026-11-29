@@ -14,6 +14,21 @@ cli = importlib.util.module_from_spec(spec)
 loader.exec_module(cli)
 
 class ControlTests(unittest.TestCase):
+    def test_eye_gaze_binds_to_the_frame_headset(self):
+        directory = ROOT / "pointer/actions"
+        manifest = json.loads((directory / "eye-gaze.json").read_text())
+        [action] = manifest["actions"]
+        [action_set] = manifest["action_sets"]
+        [default_binding] = manifest["default_bindings"]
+        binding = json.loads((directory / default_binding["binding_url"]).read_text())
+        self.assertEqual(action["type"], "eyetracking")
+        self.assertEqual(default_binding["controller_type"], "frame_hmd")
+        self.assertEqual(binding["controller_type"], "frame_hmd")
+        self.assertEqual(
+            binding["bindings"][action_set["name"]]["eyetracking"],
+            [{"path": "/user/head/eyetracking", "output": action["name"]}],
+        )
+
     def test_game_pause_stops_stack_and_resume_restores_selected_services(self):
         commands = []
         def fake_ctl(*args, **_kwargs):

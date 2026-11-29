@@ -35,6 +35,7 @@ using pointer_pose::AimRay;
 using pointer_pose::AimRotation;
 using pointer_pose::Dot;
 using pointer_pose::GazeButton;
+using pointer_pose::GazeAim;
 using pointer_pose::GazeClick;
 using pointer_pose::GazeCursorDepth;
 using pointer_pose::GazeHand;
@@ -181,6 +182,44 @@ bool FloatingGazeAllowed() {
     // the dashboard, claim the gaze cursor only in the shell or SteamVR Home.
     return !std::strcmp(key, "steam.app.250820") || !std::strcmp(key, "openvr.tool.steamvr_environments");
 }
+
+class EyeGazeInput {
+public:
+    EyeGazeInput() : input_(vr::VRInput()) {
+        if (!input_) return;
+        std::error_code error;
+        const auto executable = std::filesystem::read_symlink("/proc/self/exe", error);
+        if (error) return;
+        const auto manifest = executable.parent_path().parent_path() / "actions/eye-gaze.json";
+        auto result = input_->SetActionManifestPath(manifest.c_str());
+        if (result == vr::VRInputError_None)
+            result = input_->GetActionSetHandle("/actions/framehands_gaze", &actions_.ulActionSet);
+        if (result == vr::VRInputError_None)
+            result = input_->GetActionHandle("/actions/framehands_gaze/in/aim", &aim_);
+        if (result != vr::VRInputError_None) {
+            std::fprintf(stderr, "fh-input: SteamVR eye gaze action unavailable (input error %d)\n", int(result));
+            return;
+        }
+        actions_.nPriority = vr::k_nActionSetOverlayGlobalPriorityMin;
+        ready_ = true;
+    }
+
+    std::optional<AimRay> Read(AimRay head) {
+        if (!ready_ || input_->UpdateActionState(&actions_, sizeof actions_, 1) != vr::VRInputError_None)
+            return std::nullopt;
+        vr::VREyeTrackingData_t sample{};
+        if (input_->GetEyeTrackingDataRelativeToNow(aim_, vr::TrackingUniverseRawAndUncalibrated,
+                                                    0, &sample, sizeof sample) != vr::VRInputError_None ||
+            !sample.bActive || !sample.bValid) return std::nullopt;
+        return pointer_pose::EyeGazeRay(head, Point(sample.vGazeOrigin.v), Point(sample.vGazeTarget.v));
+    }
+
+private:
+    vr::IVRInput *input_;
+    vr::VRActiveActionSet_t actions_{};
+    vr::VRActionHandle_t aim_ = vr::k_ulInvalidActionHandle;
+    bool ready_ = false;
+};
 
 class GazeSurfaces {
 public:
@@ -366,6 +405,9 @@ int main() {
     if (fd < 0) return std::perror("fh-input socket"), 1;
     handcut::Hands hands;
     HandAim aim;
+    EyeGazeInput eyeInput;
+    GazeAim gazeAim;
+    std::optional<bool> reportedEyeAim;
     GazeClick gazeClick;
     pointer_pose::TwoFistMenuGesture menuGesture;
     bool twoFistMenu = framehands::TwoFistMenuEnabled();
@@ -434,6 +476,7 @@ int main() {
     auto stopGaze = [&] {
         if (gazeClick.Pressed()) Send(fd, "btn trigger 0");
         if (mode == InteractionMode::Gaze) releaseGrabLock();
+        gazeAim.Reset();
         gazeClick.Reset();
         if (showing) Send(fd, "hide");
         showing = false;
@@ -601,10 +644,16 @@ int main() {
             }
             const auto physical = CheckGazeControllers(poses, controllers, now);
             const auto &m = hmd.mDeviceToAbsoluteTracking.m;
-            const auto live = HeadGazeRay(Position(hmd.mDeviceToAbsoluteTracking), {-m[0][2], -m[1][2], -m[2][2]});
-            if (!live || physical.busy) {
+            const auto head = HeadGazeRay(Position(hmd.mDeviceToAbsoluteTracking), {-m[0][2], -m[1][2], -m[2][2]});
+            if (!head || physical.busy) {
                 stopGaze();
                 continue;
+            }
+            const auto live = gazeAim.Step(*head, eyeInput.Read(*head), now);
+            if (!reportedEyeAim || *reportedEyeAim != gazeAim.UsingEyes()) {
+                reportedEyeAim = gazeAim.UsingEyes();
+                std::fprintf(stderr, "fh-input: Gaze Assisted using %s\n",
+                             *reportedEyeAim ? "SteamVR eye tracking" : "head aim (eye gaze unavailable)");
             }
             GazeHand pinch[2]{};
             for (int s = 0; s < 2; ++s) {
@@ -612,14 +661,14 @@ int main() {
                 bool eligible = false;
                 if (measured[s] && measured[s]->id == g.handId && g.tracked && !g.lost && !hands.grip(s).down) {
                     const V knuckle = (Point(measured[s]->p[5]) + Point(measured[s]->p[9])) * 0.5;
-                    const V offset = knuckle - live->origin;
-                    eligible = offset.y > -0.50 && Dot(offset, live->direction) > 0.15;
+                    const V offset = knuckle - head->origin;
+                    eligible = offset.y > -0.50 && Dot(offset, head->direction) > 0.15;
                 }
                 pinch[s] = {g.begins, g.handId, g.captureNs, eligible, g.down};
             }
             const bool ready = showing && !claimAt && claimedAt && now - claimedAt >= 60'000'000ll;
             const bool lockReady = grabLockAt && now - grabLockAt >= kGrabLockLeadNs;
-            const auto cursor = gazeClick.Step(*live, pinch, ready, now, !dashboard, lockReady);
+            const auto cursor = gazeClick.Step(live, *head, pinch, ready, now, !dashboard, lockReady);
             if (now >= nextGazeSurfaces) {
                 gazeSurfaces.Refresh(overlayKeys, observedOverlays);
                 nextGazeSurfaces = now + 150'000'000ll;

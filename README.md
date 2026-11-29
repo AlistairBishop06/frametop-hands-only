@@ -1,25 +1,24 @@
 # FrameHands
 
-FrameHands brings camera-based hand tracking to the Steam Frame. It tracks both hands using the headset's cameras and shows them in SteamVR. It is a standalone fork of [Frametop](https://github.com/DeeJanuz/frametop) and does not replace the normal SteamVR dashboard.
+FrameHands is a standalone fork of [Frametop](https://github.com/DeeJanuz/frametop) that adds camera-based hand tracking to SteamVR on the Steam Frame.
 
 ## Videos
 
 https://github.com/user-attachments/assets/c54dd16b-259a-4c39-ab1a-a1fc931f3f94
 
-
 https://github.com/user-attachments/assets/5018c196-aec9-4d24-bae9-d963316f9b3a
 
 ## What it does
 
-- Shows tracked 3D hands in SteamVR, with eight colour presets and adjustable smoothing.
-- Offers three dashboard interaction modes: **Aim & Pinch**, **Direct Touch**, and **Gaze Assisted**. Gaze Assisted follows the centre of your headset view and clicks when you pinch.
-- Adds wrist rotation to pinch drags so SteamVR can tilt a floating window from its grab handle.
-- Provides a FrameHands dashboard panel to control tracking, hand visuals, touch, and updates.
-- Saves a personal hand shape through **Calibrate hands** in the dashboard.
-- Offers an optional two-fist gesture to open or close the SteamVR menu.
-- Can pause tracking while a local VR game is active. Detection of PC-streamed games is not yet reliable.
+- **Aim & Pinch** to click, drag, and tilt floating windows by turning your wrist.
+- **Direct Touch** to tap supported panels with your fingertip.
+- **Gaze Assisted** to aim with your eyes, pinch to click, and move floating windows by turning your head. Head aim takes over when eye tracking is unavailable.
+- **Gestures** includes an optional two-fist hold to open or close the SteamVR menu.
+- **Calibrate hands** saves a personal fit for each hand.
+- **Hand Visuals** offers eight colours, adjustable smoothing, and a visibility toggle.
+- **Pause During VR Games** automatically pauses tracking in supported local VR games.
 
-FrameHands does not yet provide native hand controls or skeletal input to VR games such as *Half-Life: Alyx*.
+Hand input is for SteamVR menus and panels.
 
 ## Install
 
@@ -31,7 +30,7 @@ cd frametop-hands-only
 ./install.sh
 ```
 
-Open **FrameHands** from the Steam Frame's **+ → Launch Application** menu. To update later, use **Check for Updates** in that panel.
+Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases, then select **Check for Updates**.
 
 ## Uninstall
 

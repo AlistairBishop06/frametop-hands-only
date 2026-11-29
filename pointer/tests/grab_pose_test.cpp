@@ -245,54 +245,89 @@ static void CheckGaze() {
     int64_t now = 1'000'000'000;
 
     // Hover follows the head before any hand is available.
-    auto result = gaze.Step(first, hands, false, now);
+    auto result = gaze.Step(first, first, hands, false, now);
     assert(!AimMoved(first, result.ray) && result.button == GazeButton::None);
     // A quick pinch can start and finish between polls. Queue the click on
     // the displayed target while SteamVR is still claiming the cursor.
     now += 11'000'000;
     hands[1] = {1, 12, now, true, false};
-    result = gaze.Step(moved, hands, false, now);
+    result = gaze.Step(moved, moved, hands, false, now);
     assert(!AimMoved(first, result.ray) && result.button == GazeButton::None);
     now += 33'000'000;
-    result = gaze.Step(moved, hands, true, now);
+    result = gaze.Step(moved, moved, hands, true, now);
     assert(!AimMoved(first, result.ray) && result.button == GazeButton::Down);
-    result = gaze.Step(moved, hands, true, now + 33'000'000);
+    result = gaze.Step(moved, moved, hands, true, now + 33'000'000);
     assert(gaze.Pressed() && result.button == GazeButton::None);
     now += 55'000'000;
-    result = gaze.Step(moved, hands, true, now);
+    result = gaze.Step(moved, moved, hands, true, now);
     assert(!gaze.Pressed() && !AimMoved(first, result.ray) && result.button == GazeButton::Up);
     now += 60'000'000;
-    result = gaze.Step(moved, hands, true, now);
+    result = gaze.Step(moved, moved, hands, true, now);
     assert(!AimMoved(moved, result.ray) && result.button == GazeButton::None);
 
     // An old or already-held pinch cannot click when gaze takes control.
     gaze.Reset();
     hands[0] = {9, 10, now, true, true};
-    assert(gaze.Step(moved, hands, true, now).button == GazeButton::None);
+    assert(gaze.Step(moved, moved, hands, true, now).button == GazeButton::None);
     hands[1] = {2, 12, now - 500'000'000, true, true};
-    assert(gaze.Step(moved, hands, true, now + 12'000'000).button == GazeButton::None);
+    assert(gaze.Step(moved, moved, hands, true, now + 12'000'000).button == GazeButton::None);
     // Either hand can click. Losing the pressed hand releases the button.
     now += 24'000'000;
     hands[0] = {10, 10, now, true, true};
-    assert(gaze.Step(moved, hands, true, now).button == GazeButton::Down);
+    assert(gaze.Step(moved, moved, hands, true, now).button == GazeButton::Down);
     hands[0].eligible = false;
     hands[0].pinching = false;
-    assert(gaze.Step(first, hands, true, now + 60'000'000).button == GazeButton::Up);
+    assert(gaze.Step(first, first, hands, true, now + 60'000'000).button == GazeButton::Up);
+}
+
+static void CheckEyeAim() {
+    const AimRay head{{0, 1.6, 0}, {0, 0, -1}};
+    const AimRay turned = HeadGazeRay({0.10, 1.6, 0}, {0.3, 0, -1}).value();
+    const V origin{0.02, 1.6, 0};
+    const auto eye = EyeGazeRay(head, origin, {0.30, 1.7, -1.0});
+    const auto jitter = EyeGazeRay(head, origin, {0.31, 1.7, -1.0});
+    assert(eye && jitter);
+    assert(!EyeGazeRay(head, {10, 0, 0}, {10, 0, -1}));
+    assert(!EyeGazeRay(head, origin, origin));
+    assert(!EyeGazeRay(head, origin, {0, 1.6, 1.0}));
+    GazeAim aim;
+    constexpr int64_t base = 1'000'000'000;
+    const auto step = [&](int ms, const std::optional<AimRay> &sample, AimRay inHead) {
+        return aim.Step(inHead, sample, base + ms * 1'000'000ll);
+    };
+    assert(!AimMoved(head, step(0, std::nullopt, head)));
+    step(10, eye, head);
+    step(40, eye, head);
+    assert(!aim.UsingEyes());
+    assert(!AimMoved(*eye, step(70, eye, head)) && aim.UsingEyes());
+    const auto filtered = step(82, jitter, head);
+    assert(Length(filtered.direction - eye->direction) < Length(jitter->direction - eye->direction));
+    assert(!AimMoved(filtered, step(215, std::nullopt, turned)) && aim.UsingEyes());
+    assert(!AimMoved(turned, step(263, std::nullopt, turned)) && !aim.UsingEyes());
+    step(270, eye, head);
+    step(300, std::nullopt, head);
+    assert(!AimMoved(head, step(340, eye, head)) && !aim.UsingEyes());
+    step(370, eye, head);
+    assert(!AimMoved(*eye, step(400, eye, head)) && aim.UsingEyes());
+    aim.Reset();
+    assert(!AimMoved(head, step(410, std::nullopt, head)) && !aim.UsingEyes());
 }
 
 static void CheckGazeDrag(bool outsideDashboard) {
     const AimRay start{{0, 1.6, 0}, {0, 0, -1}};
     const AimRay turned = HeadGazeRay({0.10, 1.6, 0}, {0.3, 0, -1}).value();
     const AimRay afterRelease = HeadGazeRay({-0.10, 1.6, 0}, {-0.3, 0, -1}).value();
+    const AimRay eye = EyeGazeRay(start, {0.02, 1.6, 0}, {0.30, 1.65, -1.0}).value();
+    const AimRay glance = EyeGazeRay(start, {0.02, 1.6, 0}, {-0.35, 1.6, -1.0}).value();
     GazeClick gaze;
     GazeHand hands[2]{};
     constexpr int64_t base = 1'000'000'000;
-    const auto step = [&](int ms, AimRay ray, bool lockReady = true) {
+    const auto step = [&](int ms, AimRay ray, bool lockReady = true, std::optional<AimRay> aim = std::nullopt) {
         const int64_t now = base + ms * 1'000'000ll;
         hands[0].captureNs = now;
-        return gaze.Step(ray, hands, true, now, outsideDashboard, lockReady);
+        return gaze.Step(aim.value_or(ray), ray, hands, true, now, outsideDashboard, lockReady);
     };
-    assert(step(0, start).button == GazeButton::None);
+    assert(step(0, start, true, eye).button == GazeButton::None);
     hands[0] = {1, 5, 0, true, true};
     if (outsideDashboard) {
         const auto waiting = step(10, start, false);
@@ -300,18 +335,21 @@ static void CheckGazeDrag(bool outsideDashboard) {
     }
     const auto down = step(45, start);
     assert(down.button == GazeButton::Down && down.lockMouse == outsideDashboard);
-    assert(!AimMoved(start, step(75, turned).deviceRay));
-    assert(!AimMoved(start, step(105, turned).deviceRay));
+    assert(!AimMoved(eye, down.deviceRay));
+    assert(!AimMoved(eye, step(75, start, true, glance).deviceRay));
+    assert(!AimMoved(eye, step(105, start, true, glance).deviceRay));
+    assert(!AimMoved(eye, step(120, turned, true, glance).deviceRay));
 
     // Looking away from the hand during a grab must not release it.
     hands[0].eligible = false;
-    const auto moving = step(135, turned);
-    assert(moving.button == GazeButton::None && AimMoved(start, moving.deviceRay));
-    assert(AimMoved(moving.deviceRay, turned));
-    const auto placed = step(175, turned);
-    assert(!AimMoved(turned, placed.deviceRay));
+    const auto moving = step(145, turned, true, glance);
+    const auto expected = FollowHead(eye, start, turned);
+    assert(moving.button == GazeButton::None && AimMoved(eye, moving.deviceRay));
+    assert(AimMoved(moving.deviceRay, expected));
+    const auto placed = step(190, turned, true, glance);
+    assert(!AimMoved(expected, placed.deviceRay) && AimMoved(turned, placed.deviceRay));
     hands[0].pinching = false;
-    const auto up = step(195, afterRelease);
+    const auto up = step(205, afterRelease);
     assert(up.button == GazeButton::Up && up.lockMouse == outsideDashboard);
     assert(!AimMoved(placed.deviceRay, up.deviceRay));
     // The laser can resume aiming while SteamVR reads the last drag pose.
@@ -374,6 +412,7 @@ int main() {
     CheckGrab();
     CheckGrabReacquisition();
     CheckGaze();
+    CheckEyeAim();
     CheckGazeDrag(false);
     CheckGazeDrag(true);
     CheckTwoFistMenu();

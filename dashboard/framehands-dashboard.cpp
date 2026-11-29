@@ -446,7 +446,7 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
     Toggle(1048, 473, visuals);
     TextAt(88, 576, "Interaction Mode", 28, ink);
     if (mode == InteractionMode::Gaze)
-        TextAt(430, 581, "Turn your head and pinch to click.", 22, muted);
+        TextAt(430, 581, "Look at a target and pinch to click.", 22, muted);
     for (const auto &option : kInteractionOptions) {
         const bool selected = mode == option.mode;
         RoundRect(option.box, 12, selected ? RGB{49,78,74} : RGB{39,49,55});

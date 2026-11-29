@@ -125,6 +125,8 @@ cp -a "$source_dir/dashboard/build/framehands-dashboard" "$stage/dashboard/build
 cp -a "$source_dir/dashboard/assets/InterVariable.ttf" "$source_dir/dashboard/assets/Inter-LICENSE.txt" "$stage/dashboard/assets/"
 cp -a "$source_dir/renderer/assets/hands" "$stage/renderer/assets/"
 cp -a "$source_dir/pointer/build/fh-input" "$stage/pointer/build/"
+# Older release bundles predate eye aim.
+if [[ -d $source_dir/pointer/actions ]]; then cp -a "$source_dir/pointer/actions" "$stage/pointer/"; fi
 cp -a "$source_dir/pointer/driver/fh_pointer/". "$stage/pointer/driver/fh_pointer/"
 cp -a "$source_dir/pointer/build/driver_fh_pointer.so" "$stage/pointer/driver/fh_pointer/bin/linuxarm64/"
 cp -a "$source_dir/config/default.conf" "$stage/config/"
