@@ -619,11 +619,45 @@ V3 Skeleton::elbow(V3 wrist, V3 mid_knuckle, int side, double forearm, V3 up) {
     return wrist + dir * F;
 }
 
+void Skeleton::observe(Fit &f, const V3 pts[21], int side, double residual, int64_t t_ns) const {
+    Rot palm;
+    if (!measured_frame(pts, side, palm)) {
+        f.valid = false;
+        return;
+    }
+    f.frames[0] = palm;
+    const double palm_len = norm(pts[9] - pts[0]);
+    const double scale = palm_len / 0.0815;
+    for (int j = 0; j < 21; ++j) {
+        f.pts[j] = pts[j];
+        f.radius[j] = scale * (j == 0 ? 0.020 : j % 4 == 1 ? 0.012 : j <= 4 ? 0.0095 : 0.0085);
+        if (j == 0) continue;
+        const int parent = j % 4 == 1 ? 0 : j - 1;
+        f.len[j - 1] = norm(pts[j] - pts[parent]);
+        if (j % 4 == 0) {
+            f.frames[j] = f.frames[j - 1];
+            continue;
+        }
+        const V3 z = unit(pts[j] - pts[j + 1]);
+        V3 x = cross(palm.col(1), z);
+        if (norm(x) < 0.1) x = cross(palm.col(2), z);
+        x = unit(x);
+        f.frames[j] = norm(x) > 0 ? from_cols(x, cross(z, x), z) : palm;
+    }
+    f.elbow = elbow(pts[0], pts[9], side, p_.forearm_ratio * palm_len, up_);
+    f.settled = cal_[side > 0].settled();
+    f.rms = residual;
+    f.side = side;
+    f.ns = t_ns;
+    f.flipped = false;
+    f.native = f.valid = true;
+}
+
 void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, int nviews, double residual,
-                      const double *res_pt, V3 eye, double scale, int64_t t_ns, bool learn_shape) {
+                      const double *res_pt, V3 eye, double scale, int64_t t_ns) {
     const auto t0 = std::chrono::steady_clock::now();
-    const bool continuing = f.valid && t_ns > f.ns && t_ns - f.ns < 300'000'000;
-    f.valid = false;
+    const bool continuing = f.valid && !f.native && t_ns > f.ns && t_ns - f.ns < 300'000'000;
+    f.valid = f.native = false;
     if (nviews <= 0) return;
     const int model_side = right ? 1 : -1;
     double sl[21], sd[21];
@@ -696,7 +730,7 @@ void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, 
     f.flipped = side != model_side;
 
     // learn the bone lengths from clean stereo frames, in the hand's own palm frame
-    if (learn_shape && nviews >= 2 && residual >= 0 && residual <= 0.004 &&
+    if (nviews >= 2 && residual >= 0 && residual <= 0.004 &&
         side == model_side && std::fabs(right_score - 0.5) > 0.3) {
         bool pt_ok[21];
         for (int i = 0; i < 21; ++i) pt_ok[i] = !res_pt || (res_pt[i] >= 0 && res_pt[i] <= 0.004);

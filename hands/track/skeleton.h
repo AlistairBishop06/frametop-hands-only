@@ -69,6 +69,7 @@ private:
 // Per hand, kept with the tracker's Hand.
 struct Fit {
     bool valid = false;       // fitted this frame
+    bool native = false;      // already fitted by the tracker; no FrameHands hinge angles
     int side = 1;             // +1 right, -1 left: the mirror the fit used
     int64_t ns = 0;           // last fit
     // this frame's fit, before filtering
@@ -115,7 +116,8 @@ public:
     // residual (m, stereo: the landmarks' median) and res_pt (each landmark's, or null), eye (the views' camera centre, for which way depth is), the
     // hand's size against the model's (Hand::scale).
     void update(Fit &f, const V3 pts[21], bool right, double right_score, int nviews, double residual,
-                const double *res_pt, V3 eye, double scale, int64_t t_ns, bool learn_shape = true);
+                const double *res_pt, V3 eye, double scale, int64_t t_ns);
+    void observe(Fit &f, const V3 pts[21], int side, double residual, int64_t t_ns) const;
     // The head's up direction, for the arm model (default: the head frame's +y).
     void set_up(V3 up) { up_ = unit(up); }
     const Calibration &calibration(int side) const { return cal_[side > 0]; }

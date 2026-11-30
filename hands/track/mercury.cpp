@@ -27,7 +27,7 @@ bool Mercury::open(const std::filesystem::path &library, const std::filesystem::
     }
     create_ = reinterpret_cast<decltype(create_)>(dlsym(library_, "fh_mercury_create"));
     destroy_ = reinterpret_cast<decltype(destroy_)>(dlsym(library_, "fh_mercury_destroy"));
-    process_ = reinterpret_cast<decltype(process_)>(dlsym(library_, "fh_mercury_track"));
+    process_ = reinterpret_cast<decltype(process_)>(dlsym(library_, "fh_mercury_track_v2"));
     if (create_ && destroy_ && process_) return true;
     error = "Mercury library is missing a required entry point";
     return false;
@@ -74,7 +74,9 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
     const auto start = std::chrono::steady_clock::now();
     ++stats.sets;
     views_ = hand_count_ = 0;
-    interval_ = 0.2;
+    // A stationary hand can start a tap between two 15 Hz samples. Keep
+    // interaction at camera cadence while a hand is present or briefly lost.
+    interval_ = last_pose_ns_ && time - last_pose_ns_ <= mercury_tracking::kTrackGapNs ? 1.0 / 30 : 0.10;
     const auto engine = engines_.find(pair);
     if (engine == engines_.end()) return {};
     const auto left = images.find(pair[0]), right = images.find(pair[1]);
@@ -107,8 +109,15 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
             confidence[camera][side] = view.lm.presence;
         }
     }
+    float palm_sizes[2]{};
+    for (int i = 0; i < 2; ++i) {
+        const int side = i ? 1 : -1;
+        const auto &calibrated = skeleton.calibration(side);
+        if (calibrated.settled() >= 1)
+            palm_sizes[i] = float(calibrated.shape(skel::Skeleton::canonical(1.0)).len[8]);
+    }
     MercuryPose poses[2]{};
-    if (!process_(engine->second, frames, time, seeds, poses)) return {};
+    if (!process_(engine->second, frames, time, seeds, palm_sizes, poses)) return {};
     std::vector<const Hand *> active;
     active.reserve(2);
     for (int i = 0; i < 2; ++i) {
@@ -116,7 +125,7 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         const auto &pose = poses[i];
         const int64_t gap = time - hand.seen_ns;
         if (!pose.views) {
-            if (hand.id && gap < 500'000'000) interval_ = std::min(interval_, 0.067);
+            if (pose.warming) interval_ = 1.0 / 30;
             continue;
         }
         const bool new_hand = !hand.id || gap > mercury_tracking::kTrackGapNs;
@@ -125,6 +134,16 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         for (int cam = 0; cam < 2; ++cam)
             if (pose.views & (1 << cam)) eye = eye + cameras.at(pair[cam]).origin * (1.0 / nviews);
         for (int j = 0; j < 21; ++j) std::copy_n(pose.joints[j], 3, points[j].begin());
+        const Hand &other = hands_[1 - i];
+        const V3 candidate = mercury_tracking::palm_center(points);
+        // A single occluded view can re-detect the other hand under the wrong
+        // side. Give its established track time to recover before using that label.
+        if (nviews == 1 && !poses[1 - i].views && other.id && time - other.seen_ns <= 100'000'000 &&
+            norm(candidate - other.last_palm) < 0.045 &&
+            (new_hand || norm(candidate - hand.last_palm) > 0.085)) {
+            ++stats.lost;
+            continue;
+        }
         std::array<double, 21> sorted;
         std::copy_n(pose.error, 21, sorted.begin());
         std::nth_element(sorted.begin(), sorted.begin() + 10, sorted.end());
@@ -133,28 +152,28 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         // and recognize a handoff even if one hand takes longer to reappear.
         const bool changed_pair = last_pose_pairs_[i] && last_pose_pairs_[i] != &engine->first;
         if (!continuity_[i].accept(points, eye, unsigned(pose.views), residual, changed_pair, time)) {
+            ++stats.lost;
             interval_ = std::min(interval_, 1.0 / 30);
             continue;
         }
         last_pose_pairs_[i] = &engine->first;
-        if (new_hand) {
+        if (new_hand || continuity_[i].restarted()) {
             hand = {};
             hand.id = next_id_++;
         }
         hand.side = i;
         hand.right_score = i;
         hand.has_pts = true;
+        hand.mercury = true;
+        std::copy_n(pose.stereo_pinch, 2, hand.stereo_pinch);
         hand.nviews = nviews;
         views_ += hand.nviews;
         hand.eye = eye;
         const V3 palm = mercury_tracking::palm_center(points);
         const V3 delta = palm - hand.last_palm;
-        double finger_speed = 0;
         if (hand.frames && gap > 0) {
             const double hz = 1e9 / gap;
             hand.speed = 0.5 * (hand.speed + std::min(norm(delta) * hz, 5.0));
-            for (int tip : {4, 8, 12, 16, 20})
-                finger_speed = std::max(finger_speed, norm(points[tip] - hand.pts[tip] - delta) * hz);
         }
         for (int j = 0; j < 21; ++j) {
             hand.pts[j] = points[j];
@@ -184,10 +203,10 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         hand.seen_ns = time;
         ++hand.frames;
         if (fit)
-            skeleton.update(hand.fit, hand.pts, hand.right(), hand.right_score, hand.nviews,
-                            hand.residual, hand.res_pt, hand.eye, hand.scale, time, false);
+            skeleton.observe(hand.fit, hand.pts, i ? 1 : -1, hand.residual, time);
         active.push_back(&hand);
-        interval_ = std::min(interval_, std::max(hand.speed, finger_speed) > 0.15 ? 1.0 / 30 : 1.0 / 15);
+        last_pose_ns_ = time;
+        interval_ = 1.0 / 30;
     }
     hand_count_ = active.size();
     stats.step_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

@@ -289,6 +289,37 @@ void TestFistGuard() {
 
 }  // namespace
 
+static void TestMercuryPinch() {
+    PinchParams p;
+    p.other_finger = 12;
+    Pinch pinch(p);
+    int64_t now = 1'000'000'000;
+    const auto step = [&](double solved, double observed, bool stereo, double other, int curled = 0, int frames = 30) {
+        Hand hand = MakeHand(solved, false, {}, other, curled);
+        hand.mercury = true;
+        hand.frames = frames;
+        hand.nviews = stereo ? 2 : 1;
+        hand.stereo_pinch[0] = observed;
+        pinch.update({&hand}, {}, now += kFrame);
+        return bool(pinch.side(1).flags & FH_PINCH_DOWN);
+    };
+    CHECK(!step(0.035, 0.015, true, 0.070, 0, 1), "a hand first detected closed cannot click");
+    CHECK(!step(0.060, -1, true, 0.080, 0, 2), "an opening during initial convergence does not arm the pinch");
+    CHECK(!step(0.035, 0.015, true, 0.070, 0, 3), "a new hand must show open fingers once settled");
+    CHECK(!step(0.060, -1, true, 0.080), "arm a settled hand with open fingers");
+    CHECK(!step(0.045, 0.004, true, 0.070), "a measurement far from the fit cannot create a click");
+    CHECK(step(0.040, 0.020, true, 0.070), "observed contact starts a pinch despite a wide fitted gap");
+    CHECK(step(0.020, 0.055, true, 0.070), "a one-frame open reading does not release");
+    CHECK(!step(0.022, 0.054, true, 0.070), "observed opening ends a pinch");
+    CHECK(!step(0.065, -1, false, 0.080), "an open single-view hand does not click");
+    CHECK(step(0.029, -1, false, 0.065), "a quick, distinct single-view near-close starts an index pinch");
+    CHECK(step(0.055, -1, false, 0.080), "a single-frame opening still holds the pinch");
+    CHECK(!step(0.060, -1, false, 0.082), "single-view tap ends on opening");
+    CHECK(!step(0.065, -1, false, 0.080), "arm the pinch with open fingers");
+    CHECK(!step(0.029, -1, false, 0.031), "near-close is not a tap when the middle finger is also close");
+    CHECK(step(0.020, 0.012, true, 0.070, 0b0011), "a clear index pinch allows a relaxed middle finger");
+}
+
 int main() {
     TestDragSpike();
     TestTapUnchanged();
@@ -296,6 +327,7 @@ int main() {
     TestDip();
     TestFistGuard();
     TestDefaults();
+    TestMercuryPinch();
     if (failures) {
         std::printf("%d failures\n", failures);
         return 1;

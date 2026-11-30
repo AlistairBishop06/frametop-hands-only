@@ -31,11 +31,13 @@ esac
 monado="$work/monado-v25.0.0"
 # Apply the adaptation to pristine files so incremental builds can update the patch.
 patched="$work/mercury-patch"
-sources=(src/xrt/tracking/hand/mercury/hg_sync.cpp src/xrt/tracking/hand/mercury/hg_sync.hpp)
+sources=(src/xrt/tracking/hand/mercury/hg_sync.cpp src/xrt/tracking/hand/mercury/hg_sync.hpp
+         src/xrt/tracking/hand/mercury/kine_lm/lm_main.cpp)
 mkdir -p "$patched"
 tar -xf "$work/monado.tar.xz" -C "$patched" "${sources[@]/#/monado-v25.0.0/}"
 patched="$patched/monado-v25.0.0"
 patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/steam-frame-acquisition.patch"
+patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/steam-frame-runtime.patch"
 for source in "${sources[@]}"; do
     if ! cmp -s "$patched/$source" "$monado/$source"; then
         cp "$patched/$source" "$monado/$source"

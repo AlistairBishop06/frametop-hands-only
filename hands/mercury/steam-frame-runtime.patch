@@ -1,0 +1,69 @@
+--- a/src/xrt/tracking/hand/mercury/hg_sync.cpp
++++ b/src/xrt/tracking/hand/mercury/hg_sync.cpp
+@@ -550 +550,5 @@
+-		add *= (dt_now * hgt->tuneable_values.amount_to_lerp_prediction.val) / dt_past;
++		// A dropped camera frame must not throw the next crop outside the hand.
++		// This runs at the end of the current frame, before the next timestamp exists.
++		const double ahead = dt_now > 0 ? dt_now : dt_past;
++		const double gain = dt_past > 0.001 ? ahead * hgt->tuneable_values.amount_to_lerp_prediction.val / dt_past : 0.0;
++		add *= std::clamp(gain, 0.0, 0.55);
+@@ -775,2 +779,19 @@
+-	bool saw_both_hands_last_frame = hgt->last_frame_hand_detected[0] && hgt->last_frame_hand_detected[1];
+-	if (!saw_both_hands_last_frame) {
++	if (const auto *last = hgt->history_timestamps.get_at_age(0);
++	    last && hgt->current_frame_timestamp - *last > 200'000'000) {
++		for (int side = 0; side < 2; ++side) {
++			hgt->last_frame_hand_detected[side] = false;
++			hgt->history_hands[side].clear();
++			hgt->hand_tracked_for_num_frames[side] = 0;
++			for (auto &view : hgt->views) {
++				view.regions_of_interest_this_frame[side].found = false;
++			}
++		}
++		hgt->history_timestamps.clear();
++	}
++	const bool left_tracked = hgt->last_frame_hand_detected[0];
++	const bool right_tracked = hgt->last_frame_hand_detected[1];
++	// Already tracked hands use their predicted crop. Search for a second
++	// hand at about 15 Hz and return to every frame if both disappear.
++	if ((!left_tracked && !right_tracked) ||
++	    (left_tracked != right_tracked &&
++	     hgt->current_frame_timestamp - hgt->last_framehands_detection_ns >= 65'000'000)) {
+@@ -777,0 +799 @@
++		hgt->last_framehands_detection_ns = hgt->current_frame_timestamp;
+@@ -929,0 +952 @@
++		const float calibrated_size = hgt->external_hand_sizes[hand_idx];
+@@ -938,2 +961,2 @@
+-		                  optimize_hand_size && stereo,                    //
+-		                  hgt->target_hand_size,                           //
++		                  optimize_hand_size && stereo && calibrated_size <= 0, //
++		                  calibrated_size > 0 ? calibrated_size : hgt->target_hand_size, //
+@@ -1017,3 +1040 @@
+-	// estimators next frame. Also, if next frame's hand will be outside of the camera's field of view, mark it as
+-	// inactive this frame. This stops issues where our hand detector detects hands that are slightly too close to
+-	// the edge, causing flickery hands.
++	// Predict crops for the next frame without discarding a valid current pose.
+@@ -1022,9 +1042,0 @@
+-		bool still_found[2] = {hgt->last_frame_hand_detected[0], hgt->last_frame_hand_detected[1]};
+-		still_found[0] = hgt->views[0].regions_of_interest_this_frame[0].found ||
+-		                 hgt->views[1].regions_of_interest_this_frame[0].found;
+-		still_found[1] = hgt->views[0].regions_of_interest_this_frame[1].found ||
+-		                 hgt->views[1].regions_of_interest_this_frame[1].found;
+-
+-		for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+-			out_xrt_hands[hand_idx]->is_active = still_found[hand_idx];
+-		}
+--- a/src/xrt/tracking/hand/mercury/hg_sync.hpp
++++ b/src/xrt/tracking/hand/mercury/hg_sync.hpp
+@@ -294,0 +295,2 @@
++	float external_hand_sizes[2] = {}; // measured wrist-to-middle-knuckle length, or 0
++	uint64_t last_framehands_detection_ns = 0;
+--- a/src/xrt/tracking/hand/mercury/kine_lm/lm_main.cpp
++++ b/src/xrt/tracking/hand/mercury/kine_lm/lm_main.cpp
+@@ -971,3 +970,0 @@
+-	xrt_pose blah = XRT_POSE_IDENTITY;
+-	hand_init_guess(observation, target_hand_size, state.left_in_right, blah);
+-
+@@ -974,0 +972,2 @@
++		xrt_pose blah = XRT_POSE_IDENTITY;
++		hand_init_guess(observation, target_hand_size, state.left_in_right, blah);

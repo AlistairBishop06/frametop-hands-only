@@ -37,6 +37,8 @@ struct Hand {
     V3 pts[21]{};               // as measured this frame; the tracker steers crops by these
     V3 smooth[21]{};            // filtered (One Euro, see Tracker::smooth): publish these
     bool has_pts = false;
+    bool mercury = false;
+    double stereo_pinch[2] = {-1, -1}; // observed thumb-index and thumb-middle distances
     double residual = -1;       // rms ray distance of the triangulation (m), the landmarks' median; -1: one view
     double res_pt[21]{};        // each landmark's (-1: one view)
     int nviews = 0;

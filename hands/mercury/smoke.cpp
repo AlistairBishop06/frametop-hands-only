@@ -20,9 +20,9 @@ int main(int argc, char **argv) {
     const MercuryFrame valid[]{frame, frame};
     const MercuryFrame mismatched[]{frame, {pixels.data(), 320, 200, 320}};
     MercuryPose poses[2]{};
-    const bool rejected = !fh_mercury_track(tracker, mismatched, 1'000'000'000, nullptr, poses);
-    const bool processed = fh_mercury_track(tracker, valid, 1'033'333'333, nullptr, poses);
-    bool ok = rejected && processed && !poses[0].views && !poses[1].views;
+    const bool rejected = !fh_mercury_track_v2(tracker, mismatched, 1'000'000'000, nullptr, nullptr, poses);
+    const bool processed = fh_mercury_track_v2(tracker, valid, 1'033'333'333, nullptr, nullptr, poses);
+    bool ok = rejected && processed && !poses[0].views && !poses[1].views && !poses[0].warming && !poses[1].warming;
     if (ok && argc == 3) {
         std::vector<uint8_t> hand(pixels.size());
         std::ifstream file(argv[2], std::ios::binary);
@@ -32,12 +32,13 @@ int main(int argc, char **argv) {
         } else {
             // Replay a hand visible exclusively to the left camera.
             const MercuryFrame one_visible[]{{hand.data(), 320, 240, 320}, frame};
-            bool acquired = false;
-            for (int i = 0; ok && i < 12; ++i) {
-                ok = fh_mercury_track(tracker, one_visible, 1'066'666'666 + i * 33'333'333, nullptr, poses);
+            bool acquired = false, warming = false;
+            for (int i = 0; ok && i < 5; ++i) {
+                ok = fh_mercury_track_v2(tracker, one_visible, 1'066'666'666 + i * 33'333'333, nullptr, nullptr, poses);
+                warming = warming || poses[0].warming || poses[1].warming;
                 acquired = acquired || poses[0].views == 1 || poses[1].views == 1;
             }
-            ok = ok && acquired;
+            ok = ok && warming && acquired;
         }
     }
     fh_mercury_destroy(tracker);

@@ -154,7 +154,7 @@ void Publisher::fill_fit(const Hand &h, uint64_t capture_ns, fh_hand_fit_t &o) {
         for (int k = 0; k < 3; ++k) out[k] = float(v[k]);
     };
     o.flags = FH_FIT_VALID | FH_FIT_ELBOW_HEAD_UP | (f.side > 0 ? FH_FIT_RIGHT : 0) | (f.settled >= 1 ? FH_FIT_SETTLED : 0) |
-              (f.flipped ? FH_FIT_FLIPPED : 0);
+              (f.flipped ? FH_FIT_FLIPPED : 0) | (f.native ? FH_FIT_NATIVE : 0);
     o.tracked_ns = capture_ns;
     for (int i = 0; i < 21; ++i) {
         put(o.joints[i].p, f.pts[i]);
@@ -193,7 +193,8 @@ void Publisher::write(const std::vector<const Hand *> &in, uint64_t capture_ns) 
         // filtered landmarks (fh-hands --skeleton 0)
         const V3 *pts = h.fit.valid ? h.fit.pts : h.smooth;
         o.id = uint32_t(h.id);
-        o.flags = (h.right() ? FH_HAND_RIGHT : 0) | (h.nviews >= 2 ? FH_HAND_STEREO : 0);
+        o.flags = (h.right() ? FH_HAND_RIGHT : 0) | (h.nviews >= 2 ? FH_HAND_STEREO : 0) |
+                  (h.mercury ? FH_HAND_MERCURY : 0);
         o.confidence = float(std::min(1.0, h.frames / 5.0));
         for (int i = 0; i < 21; ++i)
             for (int j = 0; j < 3; ++j) o.pts[i][j] = float(pts[i][j]);

@@ -26,6 +26,7 @@
 enum {
     FH_HAND_RIGHT  = 1u << 0,   /* else the left hand                          */
     FH_HAND_STEREO = 1u << 1,   /* triangulated from two or more cameras       */
+    FH_HAND_MERCURY = 1u << 2,  /* pose already solved by the Mercury tracker  */
 };
 
 typedef struct {
@@ -73,6 +74,7 @@ enum {
     FH_FIT_SETTLED = 1u << 2,   /* its side's bone lengths have settled (else partly the prior) */
     FH_FIT_FLIPPED = 1u << 3,   /* fitted as the other side than the model called it           */
     FH_FIT_ELBOW_HEAD_UP = 1u << 4,   /* elbow from the arm model with the head's +y as up     */
+    FH_FIT_NATIVE  = 1u << 5,   /* geometry supplied by the tracker; no hinge angles        */
 };
 
 typedef struct {

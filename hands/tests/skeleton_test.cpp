@@ -174,8 +174,10 @@ int main() {
         Skeleton::pose(truth, 1, rotation, wrist, q, pts, frames);
         // A fitted Mercury pose still drives the renderer but does not supply
         // evidence for hand shape measurements, even with a small residual.
-        sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000, false);
-        CHECK(right.valid && sample.progress() == 0 && sk.calibration(1).progress() == 0);
+        sk.observe(right, pts, 1, 0.001, ns += 33'000'000);
+        CHECK(right.valid && right.native && sample.progress() == 0 && sk.calibration(1).progress() == 0);
+        for (int j = 0; j < 21; ++j) CHECK(norm(right.pts[j] - pts[j]) == 0);
+        CHECK(dot(right.frames[0].col(2), unit(pts[0] - pts[9])) > 0.999);
         sk.update(right, pts, true, 0.95, 1, -1, nullptr, {}, 1, ns += 33'000'000);
         CHECK(sample.progress() == 0);
 

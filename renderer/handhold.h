@@ -89,7 +89,7 @@ public:
             return &shown_;
         }
         if (!have_) {   // first seen, or back after the hold: no pose to blend from
-            if (!Confirmed(*hand, newFrame, nowNs, k)) return nullptr;
+            if (!hand->mercury && !Confirmed(*hand, newFrame, nowNs, k)) return nullptr;
             Accept(*hand, nowNs, true, k);
         } else if (newFrame) {
             const bool back = lostNs_ != 0;
@@ -126,6 +126,7 @@ private:
     void Accept(const handcut::Hand &h, int64_t nowNs, bool snap, const Params &k) {
         from_ = snap ? h : shown_;
         blendMs_ = snap ? 0 : std::clamp((nowNs - acceptNs_) / 1e6 * k.blendFactor, k.blendMinMs, k.blendMaxMs);
+        if (h.mercury) blendMs_ = std::min(blendMs_, k.blendMinMs + 10);
         blendNs_ = acceptNs_ = nowNs;
         last_ = h;
         if (snap) shown_ = h;

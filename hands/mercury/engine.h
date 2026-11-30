@@ -20,14 +20,16 @@ struct MercurySeed {
 
 struct MercuryPose {
     int views; // bit 0: left camera contributed, bit 1: right camera contributed
+    bool warming; // a detected hand awaiting the next frame of confirmation
     double joints[21][3]; // head-relative metres, in FrameHands joint order
     double error[21];   // stereo fit's distance to the observed rays in metres
+    double stereo_pinch[2]; // observed thumb-index and thumb-middle gaps, or -1
 };
 
 extern "C" {
 void *fh_mercury_create(const MercuryCamera *cameras, const char *models);
 void fh_mercury_destroy(void *tracker);
 // Seeds are optional and indexed by view, then hand side. Mercury still estimates all of the joints.
-bool fh_mercury_track(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
-                      const MercurySeed (*seeds)[2], MercuryPose *poses);
+bool fh_mercury_track_v2(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
+                        const MercurySeed (*seeds)[2], const float *palm_sizes, MercuryPose *poses);
 }

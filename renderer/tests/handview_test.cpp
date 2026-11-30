@@ -677,9 +677,40 @@ void TestHold() {
     CHECK(!s.Update(nullptr, frame, t + 4010 * ms, k));
 }
 
+void TestMercuryDisplay() {
+    constexpr int64_t ms = 1'000'000, first = 1000 * ms;
+    handcut::Hands reader;
+    handcut::Mat head{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}};
+    fh_hands_t packet{};
+    std::memcpy(packet.magic, FH_HANDS_MAGIC, 8);
+    packet.version = 1;
+    packet.nhands = 1;
+    packet.hands[0].flags = FH_HAND_RIGHT | FH_HAND_MERCURY;
+    packet.hands[0].id = 8;
+    const auto feed = [&](int64_t capture, int64_t read, float x) {
+        packet.capture_ns = capture;
+        packet.publish_ns = read;
+        const auto source = HeldHand(x);
+        std::memcpy(packet.hands[0].pts, source.p, sizeof source.p);
+        CHECK(reader.Feed(&packet, sizeof packet, nullptr, head, read));
+    };
+    feed(first, first, 0.f);
+    head.m[0][3] = 0.02f;
+    reader.SetPrediction(true, 100);
+    feed(first + 10 * ms, first + 20 * ms, 0.05f);
+    CHECK(reader.shown().size() == 1);
+    if (reader.shown().empty()) return;
+    CHECK(reader.shown()[0].mercury);
+    NEAR(reader.seen()[0].p[0][0], 0.06, 1e-6);
+    NEAR(reader.shown()[0].p[0][0] - reader.seen()[0].p[0][0], 0.015, 1e-6);
+    handhold::Side hold;
+    CHECK(hold.Update(&reader.shown()[0], 1, first + 20 * ms, {}));
+}
+
 int main() {
     TestRoomView();
     TestHold();
+    TestMercuryDisplay();
     TestRobot();
     TestMesh();
     TestModels();

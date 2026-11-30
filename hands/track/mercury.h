@@ -19,7 +19,7 @@ public:
     bool open(const std::filesystem::path &library, const std::filesystem::path &models, std::string &error);
     bool add_pair(const Pair &pair, const std::map<std::string, Camera> &cameras);
     void remove_pair(const Pair &pair);
-    void reset() { hands_ = {}; continuity_ = {}; last_pose_pairs_ = {}; hand_count_ = 0; }
+    void reset() { hands_ = {}; continuity_ = {}; last_pose_pairs_ = {}; hand_count_ = 0; last_pose_ns_ = 0; }
     std::vector<const Hand *> step(const Pair &pair, const std::map<std::string, Image> &images,
                                   int64_t time, skel::Skeleton &skeleton, bool fit,
                                   const std::map<std::string, Camera> &cameras, std::vector<Seen> *flag_views,
@@ -33,14 +33,15 @@ private:
     void *library_ = nullptr;
     decltype(&fh_mercury_create) create_ = nullptr;
     decltype(&fh_mercury_destroy) destroy_ = nullptr;
-    decltype(&fh_mercury_track) process_ = nullptr;
+    decltype(&fh_mercury_track_v2) process_ = nullptr;
     std::filesystem::path models_;
     std::map<Pair, void *> engines_;
     std::array<Hand, 2> hands_{};
     std::array<mercury_tracking::PoseContinuity, 2> continuity_{};
     std::array<const Pair *, 2> last_pose_pairs_{};
-    int next_id_ = 1 << 30; // Separate from the legacy tracker's IDs during fallback.
+    int next_id_ = 1 << 30;
     size_t views_ = 0;
     size_t hand_count_ = 0;
-    double interval_ = 0.2;
+    int64_t last_pose_ns_ = 0;
+    double interval_ = 0.10;
 };

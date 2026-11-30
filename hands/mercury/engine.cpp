@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "../track/mercury_stability.h"
 
 #include "hg_sync.hpp"
 #include "math/m_api.h"
@@ -35,19 +36,16 @@ constexpr int joints[] = {
 };
 static_assert(std::size(joints) == 21);
 
-double ray_error(const MercuryCamera &camera, const xrt::tracking::hand::mercury::one_frame_one_view &view,
-                 int joint, const double point[3]) {
+V3 observed_ray(const MercuryCamera &camera, const xrt::tracking::hand::mercury::one_frame_one_view &view,
+                int joint) {
     const auto xy = view.keypoints_in_scaled_stereographic[joint].pos_2d;
     const float x = xy.x * view.stereographic_radius, y = xy.y * view.stereographic_radius;
     const float r2 = x * x + y * y;
     xrt_vec3 ray{2 * x / (1 + r2), 2 * y / (1 + r2), (r2 - 1) / (1 + r2)};
     math_quat_rotate_vec3(&view.look_dir, &ray, &ray);
-    double head[3], delta[3];
-    head_ray(camera, ray, head);
-    for (int i = 0; i < 3; ++i) delta[i] = point[i] - camera.origin[i];
-    return std::hypot(delta[1] * head[2] - delta[2] * head[1],
-                      delta[2] * head[0] - delta[0] * head[2],
-                      delta[0] * head[1] - delta[1] * head[0]);
+    V3 head;
+    head_ray(camera, ray, head.data());
+    return unit(head);
 }
 
 } // namespace
@@ -88,6 +86,10 @@ extern "C" void *fh_mercury_create(const MercuryCamera *cameras, const char *mod
     cv::setNumThreads(1); // Mercury already parallelizes inference across hands and cameras.
     engine->sync = t_hand_tracking_sync_mercury_create(calibration, info, models);
     t_stereo_camera_calibration_reference(&calibration, nullptr);
+    if (engine->sync) {
+        auto &settings = xrt::tracking::hand::mercury::HandTracking::fromC(engine->sync).tuneable_values;
+        settings.num_frames_before_display = 2;
+    }
     return engine->sync ? engine.release() : nullptr;
 }
 
@@ -95,8 +97,8 @@ extern "C" void fh_mercury_destroy(void *tracker) {
     delete static_cast<Engine *>(tracker);
 }
 
-extern "C" bool fh_mercury_track(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
-                                 const MercurySeed (*seeds)[2], MercuryPose *poses) {
+extern "C" bool fh_mercury_track_v2(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
+                                    const MercurySeed (*seeds)[2], const float *palm_sizes, MercuryPose *poses) {
     auto &engine = *static_cast<Engine *>(tracker);
     xrt_frame input[2]{};
     if (frames[0].width != frames[1].width || frames[0].height != frames[1].height) return false;
@@ -116,6 +118,7 @@ extern "C" bool fh_mercury_track(void *tracker, const MercuryFrame *frames, int6
     }
     using namespace xrt::tracking::hand::mercury;
     auto &internal = HandTracking::fromC(engine.sync);
+    for (int side = 0; side < 2; ++side) internal.external_hand_sizes[side] = palm_sizes ? palm_sizes[side] : 0;
     for (int view = 0; view < 2; ++view) {
         for (int side = 0; side < 2; ++side) {
             const MercurySeed seed = seeds ? seeds[view][side] : MercurySeed{};
@@ -131,9 +134,16 @@ extern "C" bool fh_mercury_track(void *tracker, const MercuryFrame *frames, int6
     for (int hand = 0; hand < 2; ++hand) {
         auto &pose = poses[hand];
         pose = {};
+        pose.stereo_pinch[0] = pose.stereo_pinch[1] = -1;
+        pose.warming = internal.last_frame_hand_detected[hand] && !result[hand].is_active;
         if (!result[hand].is_active) continue;
         const auto &observations = internal.keypoint_outputs[hand].views;
         pose.views = int(observations[0].active) | (int(observations[1].active) << 1);
+        if (pose.views && pose.views != 3 && internal.hand_tracked_for_num_frames[hand] < 3) {
+            pose.views = 0;
+            pose.warming = true;
+            continue;
+        }
         for (int j = 0; j < 21; ++j) {
             const auto &joint = result[hand].values.hand_joint_set_default[joints[j]].relation.pose.position;
             auto &point = pose.joints[j];
@@ -143,14 +153,39 @@ extern "C" bool fh_mercury_track(void *tracker, const MercuryFrame *frames, int6
                 pose.views = 0;
                 break;
             }
-            pose.error[j] = pose.views == 3 ? std::hypot(ray_error(engine.cameras[0], observations[0], j, point),
-                                                        ray_error(engine.cameras[1], observations[1], j, point)) *
-                                                std::sqrt(0.5) : -1;
+            pose.error[j] = -1;
+            if (pose.views == 3) {
+                double error2 = 0;
+                for (int view = 0; view < 2; ++view) {
+                    const auto &camera = engine.cameras[view];
+                    const V3 offset{point[0] - camera.origin[0], point[1] - camera.origin[1], point[2] - camera.origin[2]};
+                    const V3 miss = mercury_tracking::cross(offset, observed_ray(camera, observations[view], j));
+                    error2 += dot(miss, miss);
+                }
+                pose.error[j] = std::sqrt(error2 * 0.5);
+            }
             if (!std::isfinite(pose.error[j])) {
                 pose.views = 0;
                 break;
             }
         }
+        if (pose.views != 3) continue;
+        V3 origins[2], tips[3];
+        bool valid[3]{};
+        for (int view = 0; view < 2; ++view) std::copy_n(engine.cameras[view].origin, 3, origins[view].begin());
+        for (int i = 0; i < 3; ++i) {
+            const int joint = mercury_tracking::kTips[i];
+            if (observations[0].keypoints_in_scaled_stereographic[joint].confidence_xy < 0.25f ||
+                observations[1].keypoints_in_scaled_stereographic[joint].confidence_xy < 0.25f)
+                continue;
+            V3 fitted;
+            std::copy_n(pose.joints[joint], 3, fitted.begin());
+            valid[i] = mercury_tracking::stereo_tip(origins[0], origins[1],
+                observed_ray(engine.cameras[0], observations[0], joint),
+                observed_ray(engine.cameras[1], observations[1], joint), fitted, tips[i]);
+        }
+        for (int i = 0; i < 2; ++i)
+            if (valid[0] && valid[i + 1]) pose.stereo_pinch[i] = norm(tips[0] - tips[i + 1]);
     }
     return true;
 }

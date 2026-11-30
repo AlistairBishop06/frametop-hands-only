@@ -4,9 +4,14 @@
 
 using namespace mercury_tracking;
 
-static void hand_at(V3 (&points)[21], V3 palm, double index_offset = 0.04) {
-    for (auto &point : points) point = palm;
-    points[8] = palm + V3{0, index_offset, 0};
+static void hand_at(V3 (&points)[21], V3 wrist, double index_offset = 0.04, bool flipped = false) {
+    for (auto &point : points) point = wrist;
+    const double side = flipped ? -1 : 1;
+    points[5] = wrist + V3{-0.03 * side, 0, -0.07};
+    points[9] = wrist + V3{0, 0, -0.08};
+    points[13] = wrist + V3{0.015 * side, 0, -0.075};
+    points[17] = wrist + V3{0.03 * side, 0, -0.065};
+    points[8] = wrist + V3{0, index_offset, 0};
 }
 
 int main() {
@@ -41,14 +46,20 @@ int main() {
     hand_at(points, {0.4, 0, -0.4});
     assert(!motion.accept(points, {}, 3, 0.003, false, start + 4 * tick));
     assert(motion.accept(points, {}, 3, 0.003, false, start + 5 * tick));
+    assert(motion.restarted());
 
-    Fallback fallback;
-    assert(!fallback.prefer_legacy(start, true));
-    assert(!fallback.prefer_legacy(start + tick, false));
-    assert(!fallback.prefer_legacy(start + 2 * tick, true));
-    assert(fallback.prefer_legacy(start + 6 * tick, false));
-    assert(fallback.prefer_legacy(start + 7 * tick, true));
-    assert(fallback.prefer_legacy(start + 8 * tick, false));
-    assert(fallback.prefer_legacy(start + 9 * tick, true));
-    assert(!fallback.prefer_legacy(start + 10 * tick, true));
+    hand_at(points, {0.4, 0, -0.4}, 0.04, true);
+    assert(!motion.accept(points, {}, 1, -1, false, start + 6 * tick));
+    assert(!motion.accept(points, {}, 1, -1, false, start + 7 * tick));
+    assert(motion.accept(points, {}, 1, -1, false, start + 8 * tick));
+    assert(!motion.restarted());
+    hand_at(points, {0, 0, -2.0});
+    assert(!motion.accept(points, {}, 3, 0.003, false, start + 30 * tick));
+
+    const V3 left{-0.06, 0, 0}, right{0.06, 0, 0}, tip{0.02, 0.03, -0.40};
+    V3 measured;
+    assert(stereo_tip(left, right, unit(tip - left), unit(tip - right), tip + V3{0, 0, 0.017}, measured));
+    assert(norm(measured - tip) < 1e-9);
+    assert(!stereo_tip(left, right, unit(tip - left), unit(tip - left), tip, measured));
+    assert(!stereo_tip(left, right, unit(tip - left), unit(tip - right + V3{0, 0.04, 0}), tip, measured));
 }

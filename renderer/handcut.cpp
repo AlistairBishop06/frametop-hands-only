@@ -25,6 +25,15 @@ constexpr double kStillSpeed = 0.05;  // m/s: below this, a hand's velocity is n
 constexpr double kMaxAhead = 0.12;    // s: never predict further than this
 constexpr double kPalmLen = 0.0815;   // wrist to middle knuckle of the skeleton's average hand
 
+double PredictFor(const Hand &hand, double ahead) {
+    const double speed = hand.speed();
+    const double gain = std::clamp((speed - kStillSpeed) / kStillSpeed, 0.0, 1.0);
+    if (!hand.mercury || speed < kStillSpeed) return gain * ahead;
+    // A single depth excursion used to be extrapolated for up to 120 ms.
+    const double max_shift = hand.stereo ? 0.035 : 0.015;
+    return std::min(gain * ahead, std::min(0.048, max_shift / speed));
+}
+
 void Apply(const Mat &m, const float p[3], float out[3]) {
     float r[3];
     for (int i = 0; i < 3; ++i) r[i] = m.m[i][0] * p[0] + m.m[i][1] * p[1] + m.m[i][2] * p[2] + m.m[i][3];
@@ -204,6 +213,7 @@ void Hands::Ingest(const fh_hands_t &v1, const fh_hand_fit_t *fits, const fh_ges
         h.id = in.id;
         h.right = in.flags & FH_HAND_RIGHT;
         h.stereo = in.flags & FH_HAND_STEREO;
+        h.mercury = in.flags & FH_HAND_MERCURY;
         h.confidence = in.confidence;
         h.captureNs = captureNs_;
         const fh_hand_fit_t *f = fits && (fits[k].flags & FH_FIT_VALID) && fits[k].id == in.id ? &fits[k] : nullptr;
@@ -294,10 +304,38 @@ void Hands::SetPrediction(bool on, double leadMs) {
 }
 
 Mat Hands::HeadAt(int64_t ns) const {
-    const Past *best = nullptr;
-    for (const Past &p : history_)
-        if (!best || std::llabs(p.ns - ns) < std::llabs(best->ns - ns)) best = &p;
-    return best ? best->head : Mat{};
+    if (history_.empty()) return {};
+    const auto next = std::lower_bound(history_.begin(), history_.end(), ns,
+                                      [](const Past &pose, int64_t time) { return pose.ns < time; });
+    if (next == history_.begin()) return next->head;
+    if (next == history_.end()) return history_.back().head;
+    const auto &before = *std::prev(next), &after = *next;
+    const int64_t gap = after.ns - before.ns;
+    if (gap > 50'000'000) return ns - before.ns <= after.ns - ns ? before.head : after.head;
+
+    const float t = float(double(ns - before.ns) / gap);
+    Mat head;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 4; ++j)
+            head.m[i][j] = before.head.m[i][j] + (after.head.m[i][j] - before.head.m[i][j]) * t;
+    // Nearby orientation samples can be interpolated cheaply. Restore a rigid
+    // frame so turning the head cannot scale or shear the tracked fingers.
+    float x[3], y[3];
+    for (int i = 0; i < 3; ++i) x[i] = head.m[i][0], y[i] = head.m[i][1];
+    const float len_x = std::hypot(x[0], x[1], x[2]);
+    if (len_x < 0.5f) return after.head;
+    for (auto &v : x) v /= len_x;
+    const float along_x = x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    for (int i = 0; i < 3; ++i) y[i] -= x[i] * along_x;
+    const float len_y = std::hypot(y[0], y[1], y[2]);
+    if (len_y < 0.5f) return after.head;
+    for (auto &v : y) v /= len_y;
+    for (int i = 0; i < 3; ++i) {
+        head.m[i][0] = x[i];
+        head.m[i][1] = y[i];
+        head.m[i][2] = x[(i + 1) % 3] * y[(i + 2) % 3] - x[(i + 2) % 3] * y[(i + 1) % 3];
+    }
+    return head;
 }
 
 bool Hands::Update(const Mat &head, int64_t nowNs) {
@@ -337,15 +375,11 @@ void Hands::Advance(int64_t nowNs) {
     // move each hand ahead to when this frame will be on the displays; a slow hand's
     // velocity is mostly tracking noise, so it fades out below kStillSpeed
     const double ahead = std::clamp((nowNs + leadNs_ - captureNs_) / 1e9, 0.0, kMaxAhead);
-    auto gain = [](const float v[3]) {
-        const double speed = std::sqrt(double(v[0]) * v[0] + double(v[1]) * v[1] + double(v[2]) * v[2]);
-        return std::clamp((speed - kStillSpeed) / kStillSpeed, 0.0, 1.0);
-    };
     shown_ = seen_;
     world_ = base_;
     if (predict_) {
         for (Hand &h : shown_) {
-            const double k = gain(h.v) * ahead;
+            const double k = PredictFor(h, ahead);
             auto move = [&](float p[3]) {
                 for (int i = 0; i < 3; ++i) p[i] += float(h.v[i] * k);
             };
@@ -355,7 +389,7 @@ void Hands::Advance(int64_t nowNs) {
         for (size_t k = 0; k < world_.size(); ++k) {
             if (owner_[k] < 0) continue;
             const Hand &h = seen_[owner_[k]];
-            const double a = gain(h.v) * ahead;
+            const double a = PredictFor(h, ahead);
             for (int i = 0; i < 3; ++i) world_[k].a[i] += float(h.v[i] * a), world_[k].b[i] += float(h.v[i] * a);
         }
     }
@@ -395,10 +429,9 @@ void Hands::Points(int64_t nowNs, bool predict, double leadMs, std::vector<HandP
     for (const Hand &h : seen_) {
         HandPoints hp{h.id, h.right, {}};
         std::memcpy(hp.p, h.p, sizeof hp.p);
-        const double speed = h.speed();
-        const double gain = predict ? std::clamp((speed - kStillSpeed) / kStillSpeed, 0.0, 1.0) : 0.0;   // as Advance
+        const double seconds = predict ? PredictFor(h, ahead) : 0.0;
         for (auto &p : hp.p)
-            for (int i = 0; i < 3; ++i) p[i] += float(h.v[i] * gain * ahead);
+            for (int i = 0; i < 3; ++i) p[i] += float(h.v[i] * seconds);
         out.push_back(hp);
     }
 }
