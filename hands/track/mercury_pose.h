@@ -36,11 +36,6 @@ inline double palm_agreement(const PalmAxes &a, const PalmAxes &b) {
     return std::min(dot(a.along, b.along), dot(a.normal, b.normal));
 }
 
-inline bool similar_length(V3 fitted, V3 measured, double low, double high) {
-    const double length = norm(fitted), sample = norm(measured);
-    return length > 0.005 && sample >= low * length && sample <= high * length;
-}
-
 // Strong stereo palm measurements can disambiguate a rolled wrist. Check palm
 // proportions and verify that the rotated pose agrees better with the observations.
 inline bool align_palm(V3 (&hand)[21], const ObservedJoint (&seen)[21]) {
@@ -72,8 +67,7 @@ inline bool align_palm(V3 (&hand)[21], const ObservedJoint (&seen)[21]) {
 // Treat each finger separately. A spot on a neighbouring finger can be a
 // plausible fingertip in one image, so require agreeing adjacent landmarks.
 inline void align_fingers(V3 (&hand)[21], const ObservedJoint (&seen)[21]) {
-    for (int finger = 0; finger < 4; ++finger) {
-        const int base = 5 + 4 * finger;
+    for (int base = 1; base < 21; base += 4) {
         const int tip = base + 3;
         const auto agrees = [&](int j) {
             return seen[j].valid && seen[j - 1].valid &&
@@ -99,8 +93,17 @@ inline void align_fingers(V3 (&hand)[21], const ObservedJoint (&seen)[21]) {
             }
         }
         if (!plausible) continue;
-        if (before > 0.016 && after < 0.75 * before)
-            std::copy_n(candidate + 1, 3, hand + base + 1);
+        // Fade in the correction as the improvement grows. A tiny change in
+        // reprojection error must not flip between two different finger shapes.
+        const double weight = std::clamp((0.85 * before - after) / 0.018, 0.0, 1.0);
+        if (weight == 0) continue;
+        V3 original_parent = hand[base];
+        for (int i = 1; i <= 3; ++i) {
+            const V3 original = hand[base + i] - original_parent;
+            const V3 corrected = candidate[i] - candidate[i - 1];
+            original_parent = hand[base + i];
+            hand[base + i] = hand[base + i - 1] + unit(original + (corrected - original) * weight) * norm(original);
+        }
     }
 }
 
@@ -108,24 +111,28 @@ inline void align_fingers(V3 (&hand)[21], const ObservedJoint (&seen)[21]) {
 // held for one frame without holding back movement of the wrist or knuckles.
 class PoseRefinement {
 public:
-    void apply(V3 (&hand)[21], const ObservedJoint (&seen)[21], int64_t now, bool quick_index = false) {
-        if (time_ && (now <= time_ || now - time_ > 140'000'000)) *this = {};
+    void stabilize_palm(V3 (&hand)[21], const ObservedJoint (&seen)[21], int64_t now) {
+        if (time_ && (now <= time_ || now - time_ > kTrackGapNs)) *this = {};
         time_ = now;
         refine_palm(hand, seen, now);
+    }
+
+    void stabilize_fingers(V3 (&hand)[21], const ObservedJoint (&seen)[21], int64_t now, bool restarted = false) {
+        if (restarted) std::fill(std::begin(fingers_), std::end(fingers_), Finger{});
         const auto axes = palm_axes(hand);
         if (norm(axes.normal) < 0.9) return;
         V3 candidate[21];
         std::copy_n(hand, 21, candidate);
         align_fingers(candidate, seen);
-        for (int i = 0; i < 4; ++i) {
-            const int base = 5 + 4 * i;
+        for (int i = 0; i < 5; ++i) {
+            const int base = 1 + 4 * i;
             std::array<V3, 3> directions;
             double lengths[3];
             for (int j = 0; j < 3; ++j) {
                 lengths[j] = norm(hand[base + j + 1] - hand[base + j]);
                 directions[j] = in_palm(axes, unit(candidate[base + j + 1] - candidate[base + j]));
             }
-            const auto &accepted = fingers_[i].update(directions, now, i == 0 && quick_index);
+            const auto &accepted = fingers_[i].update(directions, now);
             for (int j = 0; j < 3; ++j)
                 hand[base + j + 1] = hand[base + j] + from_palm(axes, accepted[j]) * lengths[j];
         }
@@ -183,9 +190,10 @@ private:
             return progressing;
         }
 
-        const Directions &update(const Directions &next, int64_t now, bool instant) {
+        const Directions &update(const Directions &next, int64_t now) {
+            if (std::any_of(next.begin(), next.end(), [](V3 v) { return norm(v) < 0.9; })) return next;
             const double move = change(accepted, next);
-            if (!initialized || instant) {
+            if (!initialized) {
                 initialized = true;
                 accepted = next;
             } else if (move > 0.45) {
@@ -199,7 +207,8 @@ private:
                 }
                 accepted = next;
             } else {
-                const double blend = 0.38 + move;
+                // Stronger damping for small changes in a still finger.
+                const double blend = 0.25 + 1.15 * move;
                 for (int j = 0; j < 3; ++j)
                     accepted[j] = unit(accepted[j] + (next[j] - accepted[j]) * blend);
             }
@@ -207,7 +216,7 @@ private:
             return accepted;
         }
     };
-    Finger fingers_[4];
+    Finger fingers_[5];
     PalmAxes reference_{}, corrected_{}, proposed_{};
     int64_t time_ = 0, last_vote_ = 0, last_palm_ = 0;
     int votes_ = 0;

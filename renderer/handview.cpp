@@ -1482,6 +1482,7 @@ int main(int argc, char **argv) {
             }
         } else if (hp.bPoseIsValid && (!roomOn || look.inRoom) && hands.Update(head, now)) {
             shown = hands.shown();
+            for (handcut::Hand &hand : shown) handskin::ShowPinch(hand, hands.pinch(hand.right));
             frame = hands.frame();
         }
         double eyes[2][3];
@@ -1526,7 +1527,7 @@ int main(int argc, char **argv) {
             }
             s.why = s.hold.frozen() ? "held" : "shown";
             // draw on a new hands frame, or every 20 ms while it moves (3 mm or more), and every 15 ms
-            // while a frame blends in; a held hand stays as it was drawn
+            // while a frame blends in. Draw the final pose too, even if the blend has expired.
             const double moved = std::sqrt((palm[0] - s.lastPalm[0]) * (palm[0] - s.lastPalm[0]) +
                                            (palm[1] - s.lastPalm[1]) * (palm[1] - s.lastPalm[1]) +
                                            (palm[2] - s.lastPalm[2]) * (palm[2] - s.lastPalm[2]));
@@ -1534,7 +1535,7 @@ int main(int argc, char **argv) {
             const bool flashing = (flash > 0 || s.flash > 0) && now - s.lastDraw >= 20'000'000;
             const bool held = s.hold.frozen();
             const bool want = (frame != s.lastFrame && !held) || (moved > 0.003 && now - s.lastDraw >= 20'000'000) ||
-                              (s.hold.blending(now) && now - s.lastDraw >= 15'000'000) || !s.visible || flashing || s.lookDirty;
+                              s.hold.NeedsBlendDraw(now, s.lastDraw) || !s.visible || flashing || s.lookDirty;
             if (!want) continue;
             if (s.drawing >= 0) {   // the GPU is still on the last one
                 s.busy += s.visible;

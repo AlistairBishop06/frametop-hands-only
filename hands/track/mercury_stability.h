@@ -35,6 +35,11 @@ inline V3 cross(V3 a, V3 b) {
 
 inline constexpr std::array<int, 3> kTips{4, 8, 12};
 
+inline bool similar_length(V3 fitted, V3 measured, double low, double high) {
+    const double length = norm(fitted), sample = norm(measured);
+    return length > 0.005 && sample >= low * length && sample <= high * length;
+}
+
 // Midpoint of the closest points on two observed rays. Ignore a poorly
 // conditioned depth estimate, inconsistent rays, or an occluded tip far from the fit.
 inline bool stereo_landmark(V3 left, V3 right, V3 u, V3 v, V3 fitted, double max_offset, V3 &point) {

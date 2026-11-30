@@ -82,7 +82,64 @@ const handasset::Hand &Model(int model, bool right) {
     return handasset::kModel[model >= 0 && model < handasset::kModels ? model : 0].hands[right];
 }
 
+void Reach(V (&chain)[4], const V &target, const double (&lengths)[3]) {
+    const V root = chain[0];
+    const double reach = lengths[0] + lengths[1] + lengths[2];
+    const V offset = target - root;
+    if (offset.norm() >= reach) {
+        const V direction = offset.unit();
+        for (int j = 0; j < 3; ++j) chain[j + 1] = chain[j] + direction * lengths[j];
+        return;
+    }
+    // Alternate from the target and from the fixed knuckle. Starting with
+    // the tracked bend preserves its direction and keeps each bone's length.
+    for (int i = 0; i < 8; ++i) {
+        chain[3] = target;
+        for (int j = 2; j >= 0; --j) chain[j] = chain[j + 1] + (chain[j] - chain[j + 1]).unit() * lengths[j];
+        chain[0] = root;
+        for (int j = 0; j < 3; ++j) chain[j + 1] = chain[j] + (chain[j + 1] - chain[j]).unit() * lengths[j];
+        if ((chain[3] - target).norm() < 0.001) break;
+    }
+}
+
 }  // namespace
+
+void ShowPinch(handcut::Hand &hand, const handcut::Gesture &pinch) {
+    if (!hand.mercury || !pinch.tracked || !pinch.down || pinch.lost || pinch.handId != hand.id ||
+        pinch.captureNs != hand.captureNs) return;
+    constexpr int bases[]{1, 5};
+    V chains[2][4];
+    double lengths[2][3];
+    for (int f = 0; f < 2; ++f) {
+        for (int j = 0; j < 4; ++j) chains[f][j] = V(hand.p[bases[f] + j]);
+        for (int j = 0; j < 3; ++j) {
+            lengths[f][j] = (chains[f][j + 1] - chains[f][j]).norm();
+            if (lengths[f][j] < 0.005) return;
+        }
+    }
+    const V thumb = chains[0][3], index = chains[1][3];
+    const double gap = (thumb - index).norm();
+    // A large mismatch indicates a bad pose. Avoid bending across the whole hand.
+    if (gap < 0.005 || gap > 0.075) return;
+    const V contact = (thumb + index) * 0.5;
+    for (int f = 0; f < 2; ++f) {
+        const V target = contact + (chains[f][3] - contact).unit() * 0.002;
+        Reach(chains[f], target, lengths[f]);
+        for (int j = 0; j < 3; ++j)
+            if (std::abs((chains[f][j + 1] - chains[f][j]).norm() - lengths[f][j]) > 1e-5) return;
+    }
+    const double corrected_gap = (chains[0][3] - chains[1][3]).norm();
+    if (corrected_gap >= gap) return;
+    for (int f = 0; f < 2; ++f)
+        for (int j = 1; j < 4; ++j) {
+            const V &p = chains[f][j];
+            float *out = hand.p[bases[f] + j];
+            out[0] = float(p.x), out[1] = float(p.y), out[2] = float(p.z);
+        }
+    for (int j = 0; j < 3; ++j) hand.contact[j] = (hand.p[4][j] + hand.p[8][j]) * 0.5f;
+    hand.pinchD[0] = float(corrected_gap);
+    hand.pinchD[1] = float((chains[0][3] - V(hand.p[12])).norm());
+}
 
 int FindModel(const char *name) {
     for (int k = 0; k < handasset::kModels; ++k)

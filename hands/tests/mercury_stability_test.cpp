@@ -60,34 +60,29 @@ static void test_stereo_pose() {
 
     PoseRefinement refinement;
     constexpr int64_t start = 1'000'000'000, tick = 33'000'000;
+    auto apply = [&](const ObservedJoint (&seen)[21], int64_t time) {
+        refinement.stabilize_palm(corrected, seen, time);
+        refinement.stabilize_fingers(corrected, seen, time);
+    };
     std::copy_n(open, 21, corrected);
-    refinement.apply(corrected, observations, start);
+    apply(observations, start);
     assert(norm(corrected[12] - observations[12].point) < norm(open[12] - observations[12].point));
     const V3 held = corrected[12];
     ObservedJoint occluded[21]{};
     const V3 movement{0.07, 0, 0};
     for (int j = 0; j < 21; ++j) corrected[j] = open[j] + movement;
-    refinement.apply(corrected, occluded, start + tick);
+    apply(occluded, start + tick);
     assert(norm(corrected[12] - held - movement) < 1e-8);
     for (int j = 10; j <= 12; ++j)
         assert(std::abs(norm(corrected[j] - corrected[j - 1]) - 0.022) < 1e-8);
     std::copy_n(open, 21, corrected);
-    refinement.apply(corrected, observations, start + 2 * tick);
+    apply(observations, start + 2 * tick);
     std::copy_n(open, 21, corrected);
-    refinement.apply(corrected, occluded, start + 3 * tick);
+    apply(occluded, start + 3 * tick);
     assert(norm(corrected[12] - held) < 1e-8); // an alternating pose never wins
     std::copy_n(open, 21, corrected);
-    refinement.apply(corrected, occluded, start + 4 * tick);
+    apply(occluded, start + 4 * tick);
     assert(norm(corrected[12] - open[12]) < norm(held - open[12]));
-
-    PoseRefinement moving;
-    std::copy_n(open, 21, corrected);
-    moving.apply(corrected, observations, start);
-    std::copy_n(open, 21, corrected);
-    for (int j = 6; j <= 8; ++j) corrected[j] = observations[j].point;
-    moving.apply(corrected, occluded, start + tick, true);
-    for (int j = 6; j <= 8; ++j)
-        assert(norm(corrected[j] - observations[j].point) < 1e-8);
 
     PoseRefinement wrist;
     for (int j = 0; j < 21; ++j) observations[j] = {open[j], true};
@@ -96,9 +91,36 @@ static void test_stereo_pose() {
             const V3 d = open[j] - open[0];
             corrected[j] = open[0] + V3{-d[0], -d[1], d[2]};
         }
-        wrist.apply(corrected, frame < 2 ? observations : occluded, start + frame * tick);
+        wrist.stabilize_palm(corrected, frame < 2 ? observations : occluded, start + frame * tick);
+        wrist.stabilize_fingers(corrected, occluded, start + frame * tick);
         assert(norm(corrected[5] - (frame ? open[5] : mirrored_index)) < 1e-9);
     }
+}
+
+static void test_pinch_finger_stability() {
+    V3 open[21], points[21];
+    hand_at(open, {0, 0, -0.40});
+    open[1] = {-0.027, 0, -0.432};
+    for (int base = 1; base < 21; base += 4)
+        for (int j = 1; j <= 3; ++j) open[base + j] = open[base] + V3{0, 0, -0.020 * j};
+    V3 closed[21];
+    std::copy_n(open, 21, closed);
+    for (int base : {1, 5})
+        for (int j = 1; j <= 3; ++j) closed[base + j] = closed[base] + V3{0, -0.016 * j, -0.012 * j};
+
+    PoseRefinement filter;
+    ObservedJoint unseen[21]{};
+    constexpr int64_t start = 1'000'000'000, tick = 33'000'000;
+    // Both the thumb and index must hold steady across alternating open/closed
+    // readings. Once closure is consistent, the tracked pose follows it.
+    for (int frame = 0; frame < 6; ++frame) {
+        std::copy_n(frame % 2 ? closed : open, 21, points);
+        filter.stabilize_fingers(points, unseen, start + frame * tick);
+        for (int tip : {4, 8}) assert(norm(points[tip] - open[tip]) < 1e-9);
+    }
+    std::copy_n(closed, 21, points);
+    filter.stabilize_fingers(points, unseen, start + 6 * tick);
+    for (int tip : {4, 8}) assert(norm(points[tip] - closed[tip]) < 1e-9);
 }
 
 static int accepted_per_second(int source_hz, int limit) {
@@ -118,6 +140,7 @@ static int accepted_per_second(int source_hz, int limit) {
 
 int main() {
     test_stereo_pose();
+    test_pinch_finger_stability();
     assert(framehands::TrackingHz("") == 30);
     assert(framehands::TrackingHz("nan") == 30);
     assert(framehands::TrackingHz("100") == 40);

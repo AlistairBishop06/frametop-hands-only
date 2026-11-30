@@ -608,12 +608,14 @@ void TestHold() {
     t += 33 * ms, ++frame;
     d = s.Update(&b, frame, t, k);
     NEAR(PalmX(d), PalmX(&a), 1e-6);   // starts where it was drawn
-    CHECK(s.blending(t + 10 * ms));
+    CHECK(!s.NeedsBlendDraw(t + 10 * ms, t));
+    CHECK(s.NeedsBlendDraw(t + 16 * ms, t));
     d = s.Update(&b, frame, t + 16 * ms, k);
     CHECK(PalmX(d) > PalmX(&a) + 0.01 && PalmX(d) < PalmX(&b) - 0.01);
     d = s.Update(&b, frame, t + 40 * ms, k);
     NEAR(PalmX(d), PalmX(&b), 1e-6);
-    CHECK(!s.blending(t + 40 * ms));
+    CHECK(s.NeedsBlendDraw(t + 40 * ms, t + 16 * ms));
+    CHECK(!s.NeedsBlendDraw(t + 50 * ms, t + 40 * ms));
     t += 40 * ms;
     // one misread frame 60 cm off: not drawn; the next one back on the track is
     handcut::Hand wild = HeldHand(0.64), c = HeldHand(0.05);
@@ -707,10 +709,41 @@ void TestMercuryDisplay() {
     CHECK(hold.Update(&reader.shown()[0], 1, first + 20 * ms, {}));
 }
 
+void TestPinchDisplay() {
+    for (bool right : {false, true}) {
+        auto tracked = Demo("pinch", right);
+        tracked.mercury = true;
+        tracked.id = 8;
+        tracked.captureNs = 1'000'000'000;
+        // Model lag leaves the rendered index extended while a pinch is down.
+        for (int j = 6; j <= 8; ++j) tracked.p[j][0] += (right ? 0.009f : -0.009f) * (j - 5);
+        const double gap = Dist(tracked.p[4], tracked.p[8]);
+        CHECK(gap > 0.015);
+        auto drawn = tracked;
+        handcut::Gesture gesture;
+        gesture.tracked = gesture.down = true;
+        gesture.handId = tracked.id;
+        gesture.captureNs = tracked.captureNs - 1;
+        handskin::ShowPinch(drawn, gesture);
+        NEAR(Dist(drawn.p[4], drawn.p[8]), gap, 1e-6);
+        gesture.captureNs = tracked.captureNs;
+        handskin::ShowPinch(drawn, gesture);
+        CHECK(Dist(drawn.p[4], drawn.p[8]) < 0.008);
+        for (int j : {0, 1, 5, 9, 13, 17}) NEAR(Dist(drawn.p[j], tracked.p[j]), 0, 1e-6);
+        for (int j : {2, 3, 4, 6, 7, 8})
+            NEAR(Dist(drawn.p[j], drawn.p[j - 1]), Dist(tracked.p[j], tracked.p[j - 1]), 1e-6);
+        drawn = tracked;
+        gesture.down = false;
+        handskin::ShowPinch(drawn, gesture);
+        NEAR(Dist(drawn.p[4], drawn.p[8]), gap, 1e-6);
+    }
+}
+
 int main() {
     TestRoomView();
     TestHold();
     TestMercuryDisplay();
+    TestPinchDisplay();
     TestRobot();
     TestMesh();
     TestModels();

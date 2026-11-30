@@ -110,7 +110,12 @@ public:
     // Drop the hand now (Room View, a controller in it, no head pose).
     void Reset() { have_ = false, pending_ = 0, lostNs_ = 0; }
     bool frozen() const { return have_ && (lostNs_ != 0 || pending_ > 0); }
-    bool blending(int64_t nowNs) const { return have_ && !frozen() && nowNs - blendNs_ < int64_t(blendMs_ * 1e6); }
+    bool NeedsBlendDraw(int64_t nowNs, int64_t lastDrawNs) const {
+        const int64_t end = blendNs_ + int64_t(blendMs_ * 1e6);
+        // The final pose still needs a draw if it became ready between ticks.
+        return have_ && !frozen() && blendMs_ > 0 && lastDrawNs < end &&
+               (nowNs >= end || nowNs - lastDrawNs >= 15'000'000);
+    }
     int holds = 0, jumps = 0;   // losses held, frames refused as jumps (counters for the status line)
 
 private:

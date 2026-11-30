@@ -27,7 +27,7 @@ bool Mercury::open(const std::filesystem::path &library, const std::filesystem::
     }
     create_ = reinterpret_cast<decltype(create_)>(dlsym(library_, "fh_mercury_create"));
     destroy_ = reinterpret_cast<decltype(destroy_)>(dlsym(library_, "fh_mercury_destroy"));
-    process_ = reinterpret_cast<decltype(process_)>(dlsym(library_, "fh_mercury_track_v3"));
+    process_ = reinterpret_cast<decltype(process_)>(dlsym(library_, "fh_mercury_track_v4"));
     if (create_ && destroy_ && process_) return true;
     error = "Mercury library is missing a required entry point";
     return false;
@@ -159,11 +159,28 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         // The published history is in head space. Keep it across camera pairs,
         // and recognize a handoff even if one hand takes longer to reappear.
         const bool changed_pair = last_pose_pairs_[i] && last_pose_pairs_[i] != &engine->first;
+        mercury_tracking::ObservedJoint seen[21];
+        for (int j = 0; j < 21; ++j) {
+            if (!(pose.observed_mask & (1u << j))) continue;
+            std::copy_n(pose.observed[j], 3, seen[j].point.begin());
+            seen[j].valid = true;
+        }
+        // Keep one pose history per hand across camera pairs. A rejected
+        // palm can vote on its replacement but must never update the fingers.
+        auto &refined = refinement_[i];
+        refined.stabilize_palm(points, seen, time);
+        const V3 wrist = points[0];
         if (!continuity_[i].accept(points, eye, unsigned(pose.views), residual, changed_pair, time)) {
             ++stats.lost;
             interval_ = mercury_tracking::kActiveInterval;
             continue;
         }
+        // Depth limiting translates the whole hand. Keep its stereo evidence
+        // in the same frame before refining relative finger positions.
+        const V3 offset = points[0] - wrist;
+        for (auto &joint : seen)
+            if (joint.valid) joint.point = joint.point + offset;
+        refined.stabilize_fingers(points, seen, time, new_hand || continuity_[i].restarted());
         last_pose_pairs_[i] = &engine->first;
         if (new_hand || continuity_[i].restarted()) {
             hand = {};
@@ -188,7 +205,7 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         }
         for (int j = 0; j < 21; ++j) {
             hand.pts[j] = points[j];
-            hand.smooth[j] = hand.pts[j]; // Mercury's solver already uses earlier frames.
+            hand.smooth[j] = hand.pts[j]; // Continuity and finger refinement already ran.
         }
         for (int cam = 0; cam < 2; ++cam) {
             if (!(pose.views & (1 << cam))) continue;
