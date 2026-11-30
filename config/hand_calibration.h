@@ -10,7 +10,18 @@
 
 namespace hand_calibration {
 
-inline constexpr uint64_t kTimeoutNs = 75'000'000'000;
+inline constexpr uint64_t kPrepareNs = 3'000'000'000;
+inline constexpr uint64_t kCaptureTimeoutNs = 65'000'000'000;
+inline constexpr uint64_t kSwitchTimeoutNs = 90'000'000'000;
+inline constexpr uint64_t kTimeoutNs = 240'000'000'000;
+
+inline bool Measuring(const std::string &stage) {
+    return stage == "left_open" || stage == "left_turn" || stage == "right_open" || stage == "right_turn";
+}
+
+inline bool ActiveStage(const std::string &stage) {
+    return Measuring(stage) || stage == "left_prepare" || stage == "right_prepare" || stage == "switch";
+}
 
 inline uint64_t Now() {
     timespec ts{};

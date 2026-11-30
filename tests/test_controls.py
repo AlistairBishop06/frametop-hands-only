@@ -88,6 +88,29 @@ class ControlTests(unittest.TestCase):
             cli.refresh_advanced_services({"HANDS_CAMERAS", "DEBUG"}, cli.advanced_options())
             ctl.assert_not_called()
 
+    def test_tracking_rate_previews_and_saves_without_restarting(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
+             patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "active", return_value=True), \
+             patch.object(cli, "ctl") as ctl, patch.object(cli.signal, "signal"), \
+             patch.object(cli.sys, "stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(cli.advanced_options()["HANDS_TRACKING_HZ"][0], "30")
+
+            def commands():
+                yield "preview\tHANDS_TRACKING_HZ\t0\n"
+                yield "preview\tHANDS_TRACKING_HZ\t35\n"
+                self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "35")
+                self.assertFalse(cli.CONFIG.exists())
+                yield "save\n"
+                yield "preview\tHANDS_TRACKING_HZ\t20\n"
+                self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "20")
+                yield "cancel\n"
+
+            with patch.object(cli.sys, "stdin", commands()):
+                cli.advanced_session()
+            self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "35")
+            self.assertIn("error\tHANDS_TRACKING_HZ", output.getvalue())
+            ctl.assert_not_called()
+
     def test_preview_batch_reloads_each_affected_service_once(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
              patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "GAME_PAUSE", Path(temp) / "paused"), \

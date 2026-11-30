@@ -3,6 +3,7 @@
 // Closing the UI destroys the overlay but does NOT change hand-tracking settings.
 #include <openvr.h>
 #include "../config/hand_calibration.h"
+#include "../config/tracking_rate.h"
 #include "../config/interaction_mode.h"
 #include "advanced_options.h"
 #include "game_scene.h"
@@ -20,6 +21,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -53,8 +55,8 @@ constexpr Box kGazeField{768, 572, 1192, 612};
 constexpr Box kGazeHead{768, 616, 1192, 670};
 constexpr Box kGazeEyes{768, 670, 1192, 724};
 constexpr Box kTwoFistMenu{56, 190, 1224, 355};
-constexpr Box kCalibrationStart{88, 660, 550, 740};
-constexpr Box kCalibrationReset{624, 660, 1192, 740};
+constexpr Box kCalibrationStart{88, 820, 550, 900};
+constexpr Box kCalibrationReset{624, 820, 1192, 900};
 constexpr Box kVisuals{56, 460, 1224, 566};
 constexpr Box kGamePause{56, 672, 1224, 778};
 struct InteractionOption {
@@ -379,7 +381,7 @@ std::string UpdateChannel() {
 
 struct CalibrationPanel {
     bool open = false;
-    uint64_t token = 0;
+    uint64_t token = 0, rightRequestedAt = 0;
     std::string state = "ready";
     int progress = 0;
     std::filesystem::path request = hand_calibration::Runtime() / "hand-calibration-request";
@@ -404,6 +406,16 @@ struct CalibrationPanel {
         } else state = "error";
     }
 
+    void ContinueRight() {
+        if (hand_calibration::Write(request, std::to_string(token) + " right\n")) {
+            rightRequestedAt = hand_calibration::Now();
+            state = "continuing";
+        } else {
+            End();
+            state = "error";
+        }
+    }
+
     bool Refresh() {
         if (!token) return false;
         std::ifstream in(status);
@@ -411,14 +423,18 @@ struct CalibrationPanel {
         std::string next;
         int percent = 0;
         if (!(in >> id >> next >> percent) || id != token) next.clear();
-        const uint64_t elapsed = hand_calibration::Now() - token;
+        const uint64_t now = hand_calibration::Now(), elapsed = now - token;
         if (next.empty() && state == "waiting" && elapsed >= 8'000'000'000) next = "unavailable";
-        if ((next.empty() || next == "left" || next == "right") &&
+        if ((next.empty() || hand_calibration::ActiveStage(next)) &&
             elapsed >= hand_calibration::kTimeoutNs) next = "timeout";
+        if (state == "continuing" && (next.empty() || next == "switch")) {
+            if (now - rightRequestedAt < 8'000'000'000) return false;
+            next = "unavailable";
+        }
         if (next.empty() || (next == state && percent == progress)) return false;
         state = next;
         progress = std::clamp(percent, 0, 100);
-        if (state != "left" && state != "right") End();
+        if (!hand_calibration::ActiveStage(state)) End();
         return true;
     }
 } calibration;
@@ -427,6 +443,7 @@ bool gesturesOpen = false, twoFistMenu = false;
 bool gazeDropdown = false;
 GazeSource gazeSource = GazeSource::Eyes;
 AdvancedOptions advanced;
+std::optional<int> advancedRate;
 
 Box AdvancedTabBox(size_t tab) {
     const int x = 56 + int(tab) * 235;
@@ -434,8 +451,14 @@ Box AdvancedTabBox(size_t tab) {
 }
 
 Box AdvancedValueBox(size_t row) {
-    const int y = 253 + int(row) * 124;
-    return {677, y + 24, 1192, y + 88};
+    const int y = 253 + int(row) * 110;
+    return {677, y + 22, 1192, y + 82};
+}
+
+constexpr int kRateStart = 703, kRateEnd = 1037;
+int RateAt(float x) {
+    const float t = std::clamp((x - kRateStart) / (kRateEnd - kRateStart), 0.0f, 1.0f);
+    return framehands::kMinTrackingHz + int(std::lround(t * (framehands::kMaxTrackingHz - framehands::kMinTrackingHz)));
 }
 
 void PaintAdvanced() {
@@ -454,10 +477,21 @@ void PaintAdvanced() {
         const auto &option = *rows[i];
         const auto box = AdvancedValueBox(i);
         const auto choices = option.Choices();
-        RoundRect({56, box.y0 - 24, 1224, box.y1 + 23}, 18, {26,34,39});
+        RoundRect({56, box.y0 - 19, 1224, box.y1 + 21}, 18, {26,34,39});
         TextAt(84, box.y0 + 13, option.label, 27, ink);
         RoundRect(box, 14, button);
         std::string value = advanced.Value(option);
+        if (option.key == framehands::kTrackingRateKey) {
+            const int hz = advancedRate.value_or(framehands::TrackingHz(value));
+            const int x = kRateStart + (kRateEnd - kRateStart) * (hz - framehands::kMinTrackingHz) /
+                                      (framehands::kMaxTrackingHz - framehands::kMinTrackingHz);
+            const int y = (box.y0 + box.y1) / 2;
+            RoundRect({kRateStart, y - 3, kRateEnd, y + 3}, 3, {71,86,93});
+            if (x > kRateStart) RoundRect({kRateStart, y - 3, x, y + 3}, 3, teal);
+            RoundRect({x - 9, y - 9, x + 9, y + 9}, 9, teal);
+            TextAt(1065, box.y0 + 13, std::to_string(hz) + " Hz", 26, teal);
+            continue;
+        }
         if (value.empty()) value = "Default";
         if (choices.size() == 2 && (value == "0" || value == "1")) value = value == "1" ? "On" : "Off";
         if (value.size() > 30) value = value.substr(0, 27) + "...";
@@ -499,63 +533,98 @@ void PaintGestures() {
 void PaintCalibration(bool tracking) {
     const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
     TextAt(56, 49, "Calibrate hands", 46, ink);
-    TextAt(56, 113, "Save a hand shape for each hand.", 24, muted);
+    TextAt(56, 113, "Measure each hand from two angles.", 24, muted);
     RoundRect(kClose, 20, {39,49,55});
     TextAt(1172, 65, "x", 48, ink);
-    RoundRect({56, 184, 1224, 790}, 24, {26,34,39});
+    RoundRect({56, 184, 1224, 934}, 24, {26,34,39});
 
-    const bool measuring = calibration.state == "left" || calibration.state == "right";
-    std::string title = "Fit the skeleton to your hands";
-    std::string first = "You will show one open hand at a time.";
-    std::string second = "Keep your fingers straight and comfortably spread.";
+    const auto &stage = calibration.state;
+    const bool measuring = hand_calibration::Measuring(stage);
+    const bool turn = stage == "left_turn" || stage == "right_turn";
+    const bool preparing = stage == "left_prepare" || stage == "right_prepare";
+    const bool switching = stage == "switch" || stage == "continuing";
+    const bool right = stage.rfind("right_", 0) == 0;
+    const bool complete = stage == "saved";
+    RoundRect({88, 216, 618, 276}, 14, (right || switching || complete) ? RGB{49,78,74} : RGB{39,49,55});
+    RoundRect({632, 216, 1192, 276}, 14, right || complete ? RGB{49,78,74} : RGB{39,49,55});
+    TextAt(111, 229, right || switching || complete ? "Left hand complete" : "1. Left hand", 25, ink);
+    TextAt(655, 229, complete ? "Right hand complete" : "2. Right hand", 25, ink);
+
+    std::string title = "Get ready";
+    std::string first = "Use a well-lit space and show one hand at a time.";
+    std::string second = "Hold it 30 to 50 cm ahead with all fingers visible.";
+    std::string third = "You will show an open palm, then tilt it slightly.";
     if (measuring) {
-        title = calibration.state == "left" ? "Open your left hand" : "Open your right hand";
-        first = "Keep your hand near the centre of your view.";
-        second = "Spread your fingers and slowly turn your wrist.";
-    } else if (calibration.state == "waiting") {
+        title = turn ? "Tilt your palm slightly" : (right ? "Open your right hand" : "Open your left hand");
+        first = turn ? "Slowly turn your wrist a little to either side." : "Face your palm toward the headset and hold it steady.";
+        second = "Keep your fingers comfortably spread and the other hand lowered.";
+        third = turn ? "If progress stalls, turn a little farther and pause." : "Keep your palm close to the centre of your view.";
+    } else if (preparing) {
+        title = right ? "Get your right hand ready" : "Get your left hand ready";
+        first = right ? "Lower your left hand and raise your open right hand." :
+                        "Raise your open left hand. Keep your right hand lowered.";
+        second = "Face your palm toward the headset.";
+        third = "Starting in " + std::to_string(calibration.progress) + "...";
+    } else if (switching) {
+        title = "Switch hands";
+        first = "Left hand measurements are complete. Lower your left hand.";
+        second = "Select Continue, then put only your right hand in view.";
+        third = "A three-second countdown gives you time to get ready.";
+    } else if (stage == "waiting") {
         title = "Waiting for hand tracking";
         first = "Keep the dashboard open.";
         second.clear();
-    } else if (calibration.state == "saved") {
+        third.clear();
+    } else if (complete) {
         title = "Hand calibration saved";
         first = "Try pointing and pinching with each hand.";
         second = "FrameHands will reuse this fit when tracking starts.";
-    } else if (calibration.state == "reset") {
+        third.clear();
+    } else if (stage == "reset") {
         title = "Automatic calibration restored";
         first = "FrameHands will learn your hand shape as you use it.";
         second.clear();
-    } else if (calibration.state == "timeout") {
+        third.clear();
+    } else if (stage == "timeout") {
         title = "Calibration timed out";
         first = "Try again with each hand clearly in front of you.";
-        second = "Turn tracking on first if it is paused.";
-    } else if (calibration.state == "unavailable") {
+        second = "Try brighter lighting if your fingers are hard to see.";
+        third.clear();
+    } else if (stage == "unavailable") {
         title = "The hand tracker did not respond";
         first = "Check that hand tracking is running and try again.";
         second.clear();
-    } else if (calibration.state == "error") {
+        third.clear();
+    } else if (stage == "error") {
         title = "Could not finish calibration";
         first = "Try again.";
         second.clear();
+        third.clear();
     }
     if (!tracking && !calibration.token) {
         first = "Turn on hand tracking before starting.";
         second.clear();
+        third.clear();
     }
 
-    TextAt(88, 243, title, 40, ink);
-    TextAt(88, 338, first, 27, muted);
-    TextAt(88, 385, second, 27, muted);
+    TextAt(88, 330, title, 43, ink);
+    TextAt(88, 430, first, 27, muted);
+    TextAt(88, 476, second, 27, muted);
+    TextAt(88, 538, third, preparing ? 33 : 25, preparing ? teal : muted);
     if (measuring) {
-        RoundRect({88, 509, 1040, 531}, 10, {71,86,93});
+        RoundRect({88, 643, 1040, 665}, 10, {71,86,93});
         const int fill = 952 * calibration.progress / 100;
-        if (fill > 0) RoundRect({88, 509, 88 + fill, 531}, 10, teal);
-        TextAt(1080, 497, std::to_string(calibration.progress) + "%", 30, teal);
+        if (fill > 0) RoundRect({88, 643, 88 + fill, 665}, 10, teal);
+        TextAt(1080, 631, std::to_string(calibration.progress) + "%", 30, teal);
     }
     RoundRect(kCalibrationStart, 16, tracking || calibration.token ? RGB{44,73,69} : RGB{39,49,55});
-    TextAt(120, 683, calibration.token ? "Cancel" : "Start calibration", 29, ink);
-    if (!calibration.token && calibration.HasProfile()) {
+    TextAt(120, 843, calibration.token ? "Cancel" : "Start calibration", 29, ink);
+    if (switching) {
+        RoundRect(kCalibrationReset, 16, {44,73,69});
+        TextAt(655, 843, stage == "switch" ? "Continue with right hand" : "Getting ready...", 28, teal);
+    } else if (!calibration.token && calibration.HasProfile()) {
         RoundRect(kCalibrationReset, 16, {39,49,55});
-        TextAt(655, 683, "Restore automatic calibration", 28, ink);
+        TextAt(655, 843, "Restore automatic calibration", 28, ink);
     }
 }
 
@@ -922,6 +991,20 @@ int main(int argc, char **argv) {
                 running = false;
                 break;
             }
+            if (advancedRate && event.eventType == vr::VREvent_MouseMove) {
+                const int value = RateAt(event.data.mouse.x);
+                if (value != *advancedRate && std::chrono::steady_clock::now() >= nextSliderDraw) {
+                    advancedRate = value;
+                    nextSliderDraw = std::chrono::steady_clock::now() + std::chrono::milliseconds(80);
+                    redraw();
+                }
+            }
+            if (advancedRate && event.eventType == vr::VREvent_MouseButtonUp) {
+                advanced.QueuePreview(framehands::kTrackingRateKey, std::to_string(RateAt(event.data.mouse.x)));
+                advancedRate.reset();
+                redraw();
+                continue;
+            }
             if (event.eventType == vr::VREvent_MouseMove && sliding) {
                 const int value = SmoothnessAt(event.data.mouse.x);
                 if (value != smoothness) {
@@ -970,7 +1053,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (advanced.open) {
-                    if (!advanced.pending.empty() || !advanced.editing.empty()) continue;
+                    if (advancedRate || !advanced.pending.empty() || !advanced.editing.empty()) continue;
                     if (kClose.Contains(x, y) || kAdvancedCancel.Contains(x, y)) advanced.Cancel();
                     else if (kAdvancedReset.Contains(x, y)) advanced.Reset();
                     else if (kAdvancedSave.Contains(x, y)) advanced.Save();
@@ -982,6 +1065,10 @@ int main(int argc, char **argv) {
                             const Box box = AdvancedValueBox(i);
                             if (!box.Contains(x, y)) continue;
                             const auto &option = *rows[i];
+                            if (option.key == framehands::kTrackingRateKey) {
+                                advancedRate = RateAt(x);
+                                break;
+                            }
                             const auto value = advanced.Value(option);
                             const auto choices = option.Choices();
                             if (choices.empty()) {
@@ -1027,8 +1114,10 @@ int main(int argc, char **argv) {
                     else if (kCalibrationStart.Contains(x, y)) {
                         if (calibration.token) calibration.End(), calibration.state = "ready";
                         else if (enabled && !GamePaused()) calibration.Start("capture");
-                    } else if (kCalibrationReset.Contains(x, y) && !calibration.token &&
-                               enabled && !GamePaused() && calibration.HasProfile()) calibration.Start("reset");
+                    } else if (kCalibrationReset.Contains(x, y) && enabled && !GamePaused()) {
+                        if (calibration.token && calibration.state == "switch") calibration.ContinueRight();
+                        else if (!calibration.token && calibration.HasProfile()) calibration.Start("reset");
+                    }
                     Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
                     vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
                     continue;

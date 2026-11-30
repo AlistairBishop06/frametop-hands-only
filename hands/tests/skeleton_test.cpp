@@ -157,8 +157,9 @@ int main() {
     // Guided calibration uses open, stereo observations of the selected hand.
     {
         Skeleton sk;
-        Calibration sample;
-        sk.capture_calibration(1, &sample);
+        GuidedCapture guided;
+        auto &sample = guided.samples;
+        sk.capture_calibration(1, &guided);
         const Shape truth = Skeleton::canonical(1.18);
         const Rot rotation = exp_rot({0.3, 0.2, 0.1});
         const V3 wrist{0.12, -0.2, -0.38};
@@ -185,12 +186,17 @@ int main() {
         Skeleton::pose(truth, 1, rotation, wrist, q, pts, frames);
         for (int i = 0; i < Calibration::kSettle; ++i)
             sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
-        CHECK(sample.samples(0) == Calibration::kSettle);
+        CHECK(guided.turning() && sample.progress() >= 0.32 && sample.progress() < 0.36);
+        const Rot angled = rotation * exp_rot({0, 0.6, 0});
+        Skeleton::pose(truth, 1, angled, wrist, q, pts, frames);
+        for (int i = 0; i < Calibration::kSettle; ++i)
+            sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
+        CHECK(sample.samples(0) >= Calibration::kSettle);
         CHECK(sample.samples(18) == 0 && sample.settled() == 0);
         CHECK(sample.progress() > 0.5 && sample.progress() < 1);
 
         q[9] = 0;
-        Skeleton::pose(truth, 1, rotation, wrist, q, pts, frames);
+        Skeleton::pose(truth, 1, angled, wrist, q, pts, frames);
         for (int i = 0; i < Calibration::kSettle; ++i)
             sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
         CHECK(sample.settled() == 1 && sample.progress() == 1);
@@ -232,7 +238,10 @@ int main() {
         hand_calibration::Session session(sk, runtime, profile);
         CHECK(hand_calibration::Write(request, std::to_string(token) + " capture\n"));
         session.Poll(now);
-        check_status("left", 0, 0);
+        check_status("left_prepare", 3, 3);
+        CHECK(!sk.capturing_calibration());
+        session.Poll(now += hand_calibration::kPrepareNs);
+        check_status("left_open", 0, 0);
         for (int side : {-1, 1}) {
             const bool right = side > 0;
             const Shape truth = Skeleton::canonical(right ? 1.15 : 0.95);
@@ -240,15 +249,31 @@ int main() {
             V3 points[21];
             Rot frames[21];
             Fit fit;
-            Skeleton::pose(truth, side, Rot{}, {0, -0.2, -0.4}, q, points, frames);
-            for (int i = 0; i < Calibration::kSettle; ++i) {
-                now += 33'000'000;
-                sk.update(fit, points, right, right ? 0.95 : 0.05, 2, 0.001, nullptr, {}, 1, int64_t(now));
-                session.Poll(now);
-                if (i == Calibration::kSettle / 2) check_status(right ? "right" : "left", 5, 95);
+            for (double angle : {0.0, 0.55}) {
+                Skeleton::pose(truth, side, exp_rot({0, angle, 0}), {0, -0.2, -0.4}, q, points, frames);
+                for (int i = 0; i < Calibration::kSettle; ++i) {
+                    now += 33'000'000;
+                    sk.update(fit, points, right, right ? 0.95 : 0.05, 2, 0.001, nullptr, {}, 1, int64_t(now));
+                    session.Poll(now);
+                }
+                if (angle == 0) check_status(right ? "right_turn" : "left_turn", 30, 35);
             }
-            check_status(right ? "saved" : "right", 0, 0);
+            if (!right) {
+                check_status("switch", 100, 100);
+                CHECK(!sk.capturing_calibration() && !std::filesystem::exists(profile));
+                session.Poll(now += 10'000'000'000);
+                check_status("switch", 100, 100);
+                CHECK(hand_calibration::Write(request, std::to_string(token) + " right\n"));
+                session.Poll(now);
+                check_status("right_prepare", 3, 3);
+                session.Poll(now += hand_calibration::kPrepareNs - 1);
+                check_status("right_prepare", 1, 1);
+                CHECK(!sk.capturing_calibration());
+                session.Poll(++now);
+                check_status("right_open", 0, 0);
+            }
         }
+        check_status("saved", 0, 0);
         Skeleton restored;
         hand_calibration::Session restart(restored, runtime, profile);
         CHECK(restored.calibration(-1).settled() == 1 && restored.calibration(1).settled() == 1);

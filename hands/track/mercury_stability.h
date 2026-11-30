@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../../config/tracking_rate.h"
 #include "geom.h"
 
 #include <algorithm>
@@ -8,8 +9,7 @@
 namespace mercury_tracking {
 
 inline constexpr int64_t kTrackGapNs = 300'000'000;
-inline constexpr int kActiveHz = 40;
-inline constexpr double kActiveInterval = 1.0 / kActiveHz;
+inline constexpr double kActiveInterval = 1.0 / framehands::kMaxTrackingHz;
 
 class FrameCadence {
 public:

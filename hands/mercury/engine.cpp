@@ -15,6 +15,7 @@ namespace {
 struct Engine {
     MercuryCamera cameras[2];
     t_hand_tracking_sync *sync = nullptr;
+    mercury_tracking::PoseRefinement refinement[2];
     ~Engine() { t_ht_sync_destroy(&sync); }
 };
 
@@ -178,9 +179,8 @@ extern "C" bool fh_mercury_track_v2(void *tracker, const MercuryFrame *frames, i
                     if (usable_tip(finger)) pose.stereo_pinch[i] = norm(seen[4].point - seen[finger].point);
                 }
             }
-            mercury_tracking::align_palm(fitted, seen);
-            mercury_tracking::align_fingers(fitted, seen);
         }
+        engine.refinement[hand].apply(fitted, seen, capture_ns);
         for (int j = 0; j < 21; ++j) {
             std::copy_n(fitted[j].begin(), 3, pose.joints[j]);
             pose.error[j] = -1;

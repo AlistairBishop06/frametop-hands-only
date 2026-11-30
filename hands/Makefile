@@ -24,7 +24,7 @@ LDFLAGS  ?= -static
 
 CAMD  = camd/camd.c camd/tp.c camd/xrcams.c
 TRACK = track/calib.cpp track/nets.cpp track/tracker.cpp track/io.cpp track/record.cpp track/pinch.cpp track/sides.cpp track/skeleton.cpp track/flagbuf.cpp
-HDR   = $(wildcard track/*.h) camd/fhring.h include/fh_hands.h include/fh_gestures.h ../config/ft_conf.h ../config/hand_calibration.h
+HDR   = $(wildcard track/*.h) camd/fhring.h include/fh_hands.h include/fh_gestures.h ../config/ft_conf.h ../config/hand_calibration.h ../config/tracking_rate.h
 
 all: build/fh-camd build/fh-hands
 
@@ -60,7 +60,7 @@ build/frame-pair-test: tests/frame_pair_test.cpp track/frame_pair.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tests/frame_pair_test.cpp
 
-build/mercury-stability-test: tests/mercury_stability_test.cpp track/mercury_pose.h track/mercury_stability.h track/geom.h
+build/mercury-stability-test: tests/mercury_stability_test.cpp track/mercury_pose.h track/mercury_stability.h track/geom.h ../config/tracking_rate.h ../config/ft_conf.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tests/mercury_stability_test.cpp
 

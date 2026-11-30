@@ -344,6 +344,14 @@ double Calibration::progress() const {
     return double(total) / (kSettle * kQuantities);
 }
 
+void GuidedCapture::add(const V3 local[21], const bool ok[21], const bool open[5], V3 view) {
+    if (!ok[0] || !ok[5] || !ok[9] || !ok[17] || norm(view) < 0.05) return;
+    const V3 facing = unit(view);
+    if (turning() && dot(facing, reference_) > 0.95106) return; // less than 18 degrees from the first view
+    if (samples.progress() == 0) reference_ = facing;
+    samples.add(local, ok, open);
+}
+
 bool Calibration::load(std::istream &in) {
     Calibration saved;
     for (int k = 0; k < kQuantities; ++k) {
@@ -750,7 +758,7 @@ void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, 
             }
             cal_[side > 0].add(local, pt_ok, ok);
             if (capture_ && side == capture_side_ && std::count(open, open + 5, true) >= 3)
-                capture_->add(local, pt_ok, open);
+                capture_->add(local, pt_ok, open, Mt * (eye - pts[0]));
         }
     }
 

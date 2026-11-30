@@ -66,6 +66,16 @@ private:
     int n_[kQuantities]{};
 };
 
+class GuidedCapture {
+public:
+    void add(const V3 local[21], const bool ok[21], const bool open[5], V3 view);
+    bool turning() const { return samples.progress() >= 0.32; }
+    Calibration samples;
+
+private:
+    V3 reference_{};
+};
+
 // Per hand, kept with the tracker's Hand.
 struct Fit {
     bool valid = false;       // fitted this frame
@@ -122,7 +132,7 @@ public:
     void set_up(V3 up) { up_ = unit(up); }
     const Calibration &calibration(int side) const { return cal_[side > 0]; }
     void use_calibration(const Calibration &left, const Calibration &right) { cal_[0] = left; cal_[1] = right; }
-    void capture_calibration(int side, Calibration *sample) { capture_side_ = side; capture_ = sample; }
+    void capture_calibration(int side, GuidedCapture *sample) { capture_side_ = side; capture_ = sample; }
     bool capturing_calibration() const { return capture_ != nullptr; }
     Shape shape(int side, double scale) const;   // the side's current estimate
     static Shape canonical(double scale);        // the model's average hand, times scale
@@ -148,7 +158,7 @@ private:
     Params p_;
     Calibration cal_[2];   // left, right
     int capture_side_ = 0;
-    Calibration *capture_ = nullptr;
+    GuidedCapture *capture_ = nullptr;
     V3 up_{0, 1, 0};
 };
 

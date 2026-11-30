@@ -57,9 +57,46 @@ static void test_stereo_pose() {
     observations[6].valid = observations[7].valid = false;
     align_fingers(corrected, observations);
     assert(corrected[8] == open[8]); // a lone tip cannot close a finger
+
+    PoseRefinement refinement;
+    constexpr int64_t start = 1'000'000'000, tick = 33'000'000;
+    std::copy_n(open, 21, corrected);
+    refinement.apply(corrected, observations, start);
+    assert(norm(corrected[12] - observations[12].point) < norm(open[12] - observations[12].point));
+    const V3 held = corrected[12];
+    ObservedJoint occluded[21]{};
+    const V3 movement{0.07, 0, 0};
+    for (int j = 0; j < 21; ++j) corrected[j] = open[j] + movement;
+    refinement.apply(corrected, occluded, start + tick);
+    assert(norm(corrected[12] - held - movement) < 1e-8);
+    for (int j = 10; j <= 12; ++j)
+        assert(std::abs(norm(corrected[j] - corrected[j - 1]) - 0.022) < 1e-8);
+    std::copy_n(open, 21, corrected);
+    refinement.apply(corrected, occluded, start + 3 * tick);
+    assert(norm(corrected[12] - open[12]) < norm(held - open[12]));
+
+    PoseRefinement moving;
+    std::copy_n(open, 21, corrected);
+    moving.apply(corrected, observations, start);
+    std::copy_n(open, 21, corrected);
+    for (int j = 10; j <= 12; ++j) corrected[j] = observations[j].point;
+    moving.apply(corrected, occluded, start + tick);
+    for (int j = 10; j <= 12; ++j)
+        assert(norm(corrected[j] - observations[j].point) < 1e-8);
+
+    PoseRefinement wrist;
+    for (int j = 0; j < 21; ++j) observations[j] = {open[j], true};
+    for (int frame = 0; frame <= 2; ++frame) {
+        for (int j = 0; j < 21; ++j) {
+            const V3 d = open[j] - open[0];
+            corrected[j] = open[0] + V3{-d[0], -d[1], d[2]};
+        }
+        wrist.apply(corrected, frame < 2 ? observations : occluded, start + frame * tick);
+        assert(norm(corrected[5] - (frame ? open[5] : mirrored_index)) < 1e-9);
+    }
 }
 
-static int accepted_per_second(int source_hz) {
+static int accepted_per_second(int source_hz, int limit) {
     constexpr uint64_t second = 1'000'000'000;
     FrameCadence cadence;
     uint64_t next = 0;
@@ -68,7 +105,7 @@ static int accepted_per_second(int source_hz) {
         const uint64_t capture = second + uint64_t(i) * second / source_hz;
         if (capture >= next) {
             ++accepted;
-            next = cadence.next(capture, next, second / kActiveHz);
+            next = cadence.next(capture, next, second / limit);
         }
     }
     return accepted;
@@ -76,9 +113,15 @@ static int accepted_per_second(int source_hz) {
 
 int main() {
     test_stereo_pose();
-    assert(accepted_per_second(30) == 30);
-    assert(accepted_per_second(40) == 40);
-    assert(accepted_per_second(60) == 40);
+    assert(framehands::TrackingHz("") == 30);
+    assert(framehands::TrackingHz("nan") == 30);
+    assert(framehands::TrackingHz("100") == 40);
+    assert(framehands::TrackingHz("0") == 15);
+    assert(accepted_per_second(30, 30) == 30);
+    assert(accepted_per_second(60, 30) == 30);
+    assert(accepted_per_second(60, 20) == 20);
+    assert(accepted_per_second(40, 40) == 40);
+    assert(accepted_per_second(60, 40) == 40);
     constexpr int64_t start = 1'000'000'000, tick = 33'000'000;
     PoseContinuity depth;
     V3 points[21];

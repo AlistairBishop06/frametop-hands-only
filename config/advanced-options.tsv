@@ -10,6 +10,7 @@ Pointer	HANDS_GRIP_TAKEOVER_S	Grip takeover window (s)	0.1	0:1	track
 Pointer	HANDS_TOUCH_OVERLAY_KEYS	Extra Direct Touch overlay keys		text	-
 Tracking	PERFORMANCE	Performance preset	balanced	balanced|quality|power	track
 Tracking	HANDS_BACKEND	Tracking backend	mercury	mercury|legacy	track
+Tracking	HANDS_TRACKING_HZ	Tracking rate limit	30	15:40	-
 Tracking	HANDS_MODEL	Legacy tracking model	latest	model	track
 Tracking	HANDS_MODELS	Legacy custom model directory		directory	track
 Tracking	HANDS_CPUS	Tracker CPU cores	5,6,7	cores	track

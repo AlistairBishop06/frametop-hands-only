@@ -724,6 +724,8 @@ int main(int argc, char **argv) {
     uint64_t t_status = start, next_ns = 0, t_want = 0, t_glog = 0;
     mercury_tracking::FrameCadence mercury_cadence;
     int last_color_request = 0;
+    int tracking_hz = framehands::TrackingHz(setting(framehands::kTrackingRateKey));
+    if (track) std::printf("tracking rate limit: %d Hz\n", tracking_hz);
     double cpu0 = cpu_seconds();
     std::vector<double> latency;
     double hands_sum = 0, resid_sum = 0;
@@ -936,6 +938,12 @@ int main(int argc, char **argv) {
     while (!g_stop && (seconds <= 0 || (mono_ns() - start) / 1e9 < seconds)) {
         if (mono_ns() - t_flag_check > 250'000'000) {
             t_flag_check = mono_ns();
+            const int new_rate = framehands::TrackingHz(setting(framehands::kTrackingRateKey));
+            if (tracking_hz != new_rate) {
+                tracking_hz = new_rate;
+                next_ns = 0;
+                if (track) std::printf("tracking rate limit: %d Hz\n", tracking_hz);
+            }
             if (handCalibration) handCalibration->Poll(t_flag_check);
             if (stat(flag_file.c_str(), &flag_st) == 0 && flag_st.st_uid == getuid()) take_flag();
             if (flags) {
@@ -1013,7 +1021,8 @@ int main(int argc, char **argv) {
         const bool want_color = !color.empty() &&
                                 (((mercury && !calibrating) ? mode == Cams::Color : mode != Cams::Mono) ||
                                  rec || g_record);
-        const bool fast_color = mercury && mode == Cams::Color && mercury->interval() <= mercury_tracking::kActiveInterval;
+        const bool fast_color = mercury && mode == Cams::Color && tracking_hz > framehands::kDefaultTrackingHz &&
+                                mercury->interval() <= mercury_tracking::kActiveInterval;
         const int color_request = want_color ? (fast_color ? 60 : 30) : 0;
         if (!color.empty() && (last_color_request != color_request || now0 - t_want > 1'000'000'000)) {
             t_want = now0;
@@ -1037,7 +1046,7 @@ int main(int argc, char **argv) {
                 (rt.tv_sec - st.st_mtim.tv_sec) * 1e9 + (rt.tv_nsec - st.st_mtim.tv_nsec) < 1e9)
                 if (FILE *f = std::fopen(want_hz_file.c_str(), "r")) {
                     if (std::fscanf(f, "%lf", &want_hz) != 1 || !(want_hz > 0)) want_hz = 0;
-                    want_hz = std::min(want_hz, mercury ? double(mercury_tracking::kActiveHz) : 30.0);
+                    want_hz = std::min(want_hz, mercury ? double(framehands::kMaxTrackingHz) : 30.0);
                     std::fclose(f);
                 }
         }
@@ -1279,7 +1288,8 @@ int main(int argc, char **argv) {
         // and so does a reader that asks for it (want-hz)
         const double interval = mercury ? mercury->interval() : tracker.interval();
         const bool engaged = calibrating || pinch.engaged() || middle.engaged() || grip.engaged();
-        const double period = std::min({interval, engaged ? 1 / 30.0 : 1.0, want_hz > 0 ? 1 / want_hz : 1.0});
+        const double period = std::max(1.0 / tracking_hz,
+            std::min({interval, engaged ? 1 / 30.0 : 1.0, want_hz > 0 ? 1 / want_hz : 1.0}));
         next_ns = mercury ? mercury_cadence.next(tmin, next_ns, uint64_t(period * 1e9)) :
                             tmin + uint64_t((period - 0.005) * 1e9);
         if (publish) pub.write(hands, capture);
