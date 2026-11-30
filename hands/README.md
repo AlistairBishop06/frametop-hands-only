@@ -18,6 +18,8 @@ journalctl --user -u framehands-track.service -n 50 --no-pager
 
 The journal identifies the active tracking backend. Each status report shows camera sets per second, tracker step time, dequeue-to-publication latency (median and 95th percentile), CPU use and stereo residual in millimetres. Legacy also reports separate palm and landmark inference timings. Dequeue to publication runs from the camera broker's dequeue timestamp to the shared hand and gesture data.
 
-After SteamOS or SteamVR updates, run `framehands doctor` and check that the tracker journal reports Mercury. Try both hands, pinches, and tracking near the edge of the stereo cameras' overlap.
+After suspend or a camera clock change, the tracker clears the stale capture deadlines and poses. Mercury can use fresh synchronized upper-camera frames if the side pair falls behind, then switch back once side timing is stable. With automatic recovery on, the watchdog restarts the tracker if the cameras are still delivering frames but publication stays below 4 Hz. A persistent stall can also restart the FrameHands camera broker.
+
+After SteamOS or SteamVR updates, run `framehands doctor` and check that the tracker journal reports Mercury. Try sleep and wake, both hands, pinches, and tracking near the edge of the stereo cameras' overlap.
 
 **Advanced Options → Tracking → Tracking rate limit** previews a 15–40 Hz cap without restarting the tracker. The default is 30 Hz. Mercury drops to 10 Hz while idle. With **Tracking cameras → Color** and a limit above 30 Hz, Mercury requests the calibrated colour pair at 60 Hz while tracking. The actual rate depends on available synchronized camera frames and processing time. Compare step time and dequeue-to-publication latency with the same lighting and movements.

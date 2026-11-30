@@ -24,12 +24,15 @@ struct MercuryPose {
     double joints[21][3]; // head-relative metres, in FrameHands joint order
     double error[21];   // stereo fit's distance to the observed rays in metres
     double stereo_pinch[2]; // observed thumb-index and thumb-middle gaps, or -1
+    double model_pinch[2]; // gaps from the unfiltered solver pose
+    double model_curl[4]; // tip to wrist, relative to knuckle to wrist
+    unsigned supported_pinch; // measured tips backed by adjacent stereo joints
 };
 
 extern "C" {
 void *fh_mercury_create(const MercuryCamera *cameras, const char *models);
 void fh_mercury_destroy(void *tracker);
 // Seeds are optional and indexed by view, then hand side. Mercury still estimates all of the joints.
-bool fh_mercury_track_v2(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
+bool fh_mercury_track_v3(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
                         const MercurySeed (*seeds)[2], const float *palm_sizes, MercuryPose *poses);
 }

@@ -19,4 +19,18 @@ int main() {
     const Slots boundary{{{8, 69 * ms}}};
     assert(fh_frames::latest_pair(a, boundary)[0].frame == 8);
     assert(!fh_frames::latest_pair(a, Slots{})[0].frame);
+    assert(fh_frames::capture_time(310 * ms, 300 * ms, 30 * ms) == 280 * ms);
+    assert(fh_frames::capture_time(40 * ms, 300 * ms, 30 * ms) == 300 * ms);
+    assert(fh_frames::capture_time(360 * ms, 300 * ms, 30 * ms) == 300 * ms);
+
+    fh_frames::PairRecovery recovery;
+    assert(!recovery.use_upper(100, 100, false));
+    assert(!recovery.use_upper(0, 200, false));
+    assert(!recovery.use_upper(0, 300, false));
+    assert(recovery.use_upper(0, 400, false));
+    // A single good side pair cannot switch the driver back.
+    assert(recovery.use_upper(500, 500, true));
+    assert(recovery.use_upper(0, 600, true));
+    for (uint64_t t : {700, 800, 900, 1000}) assert(recovery.use_upper(t, t, true));
+    assert(!recovery.use_upper(1100, 1100, true));
 }

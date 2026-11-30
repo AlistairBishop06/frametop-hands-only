@@ -39,6 +39,9 @@ struct Hand {
     bool has_pts = false;
     bool mercury = false;
     double stereo_pinch[2] = {-1, -1}; // observed thumb-index and thumb-middle distances
+    double model_pinch[2] = {-1, -1};  // Mercury solver distances before visual correction
+    double model_curl[4] = {-1, -1, -1, -1};
+    unsigned supported_pinch = 0;
     double residual = -1;       // rms ray distance of the triangulation (m), the landmarks' median; -1: one view
     double res_pt[21]{};        // each landmark's (-1: one view)
     int nviews = 0;
@@ -93,6 +96,12 @@ public:
     // Forget this camera's views, when it stops being tracked with (the lighting switched
     // cameras); views in cameras a set lacks otherwise wait for their next frame.
     void drop_camera(const std::string &name);
+    void reset_stream() {
+        views_.clear();
+        hands_.clear();
+        lost_.clear();
+        last_ns_ = search_ns_ = 0;
+    }
     // Every search tile in every camera, then landmarks on every palm: slow; for checking
     // what the scheduler misses (ft-handreplay --oracle).
     std::vector<Seen> exhaustive(const std::map<std::string, Image> &images);

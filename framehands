@@ -406,16 +406,67 @@ def doctor():
     return 1 if issues else 0
 
 
-def watchdog():
-    """Recover only our services after persistent low publish rates.
+def camera_activity():
+    """Read only the broker's per-camera publication counters."""
+    try:
+        with (RUN / "cam-ring").open("rb") as stream:
+            inode = os.fstat(stream.fileno()).st_ino
+            header = stream.read(64 + 8 * 160)
+        magic, version, size, count, _, _, pid, heartbeat = struct.unpack_from("<8sIIIIQqQ", header)
+        if (magic != b"FHRING01" or version != 1 or size != len(header) or not 1 <= count <= 8
+                or not 0 <= time.monotonic_ns() - heartbeat < 1_000_000_000):
+            return None
+        cameras = []
+        for i in range(count):
+            offset = 64 + i * 160
+            flags = struct.unpack_from("<I", header, offset + 128)[0]
+            if not flags & 1:
+                latest = struct.unpack_from("<Q", header, offset + 104)[0]
+                cameras.append((latest, not flags & 2))
+        return (inode, pid), cameras
+    except (OSError, struct.error):
+        return None
 
-    The tracker normally publishes at >=5 Hz with no hands; the sequence
-    number is monotonically incremented twice on every published set.
-    This runs separately because a blocked tracker cannot restart itself.
-    """
-    prev = None
-    bad = 0
-    last_recovery = 0.0
+
+class TrackingRecovery:
+    def __init__(self):
+        self.previous = None
+        self.slow = 0
+        self.last_restart = float("-inf")
+        self.restart_tracker_first = True
+
+    def observe(self, now, cameras, seq):
+        prev = self.previous
+        self.previous = (now, cameras, seq)
+        if prev is None or cameras is None or prev[1] is None or cameras[0] != prev[1][0]:
+            self.slow = 0
+            return ()
+        elapsed = now - prev[0]
+        # Idle colour cameras tick at 2 Hz even with the headset off. Mono
+        # cameras stop instead, so a trickle of new mono buffers also counts.
+        flowing = elapsed > 0 and any(current - before >= (1 if mono else 8 * elapsed)
+                                      for (current, mono), (before, _) in zip(cameras[1], prev[1][1]))
+        if not flowing or (seq is not None and prev[2] is not None and seq < prev[2]):
+            self.slow = 0
+            return ()
+        if seq is not None and prev[2] is not None and seq - prev[2] >= 8 * elapsed:
+            self.slow = 0
+            self.restart_tracker_first = True
+            return ()
+        self.slow += 1
+        cooldown = 90 if self.restart_tracker_first else 12
+        if self.slow < 3 or now - self.last_restart < cooldown:
+            return ()
+        units = (UNITS[1],) if self.restart_tracker_first else UNITS[:2]
+        self.restart_tracker_first = False if len(units) == 1 else True
+        self.last_restart = now
+        self.slow = 0
+        self.previous = None
+        return units
+
+
+def watchdog():
+    recovery = TrackingRecovery()
     while True:
         time.sleep(2)
         cfg = config()
@@ -423,29 +474,18 @@ def watchdog():
                 or not selected() or not active("steamvr.service")
                 or not active("framehands-track.service") or not active("framehands-camd.service")
                 or (RUN / "park").exists() or GAME_PAUSE.exists()):
-            prev, bad = None, 0
+            recovery.previous, recovery.slow = None, 0
             continue
         data = shared(RUN / "hands", b"FHHANDS1", 64)
         seq = struct.unpack_from("<Q", data, 16)[0] if data else None
-        if seq is None:
-            bad += 1
-        elif prev is not None:
-            rate = ((seq - prev) // 2) / 2 if seq >= prev else 0
-            bad = bad + 1 if rate < 2.0 else 0
-        prev = seq
-        if bad < 3 or time.monotonic() - last_recovery < 90:
+        units = recovery.observe(time.monotonic(), camera_activity(), seq)
+        if not units:
             continue
-        # Never touch SteamVR, XRService, files, or other applications.
-        print("framehands watchdog: under 2 published sets/s for >=6s; restarting FrameHands services", flush=True)
-        last_recovery = time.monotonic()
-        bad, prev = 0, None
-        stopped = ctl("stop", *reversed(UNITS))
-        if stopped.returncode:
-            print("framehands watchdog: stop failed:", stopped.stderr.strip(), flush=True)
-            continue
-        started = ctl("start", *selected())
-        if started.returncode:
-            print("framehands watchdog: start failed:", started.stderr.strip(), flush=True)
+        print("framehands watchdog: cameras are delivering frames but tracking is slow. Restarting "
+              + ", ".join(units), flush=True)
+        result = ctl("restart", *units)
+        if result.returncode:
+            print("framehands watchdog: restart failed:", result.stderr.strip(), flush=True)
 
 
 def main(argv=None):

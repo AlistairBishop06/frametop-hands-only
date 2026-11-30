@@ -72,16 +72,21 @@ static void test_stereo_pose() {
     for (int j = 10; j <= 12; ++j)
         assert(std::abs(norm(corrected[j] - corrected[j - 1]) - 0.022) < 1e-8);
     std::copy_n(open, 21, corrected);
+    refinement.apply(corrected, observations, start + 2 * tick);
+    std::copy_n(open, 21, corrected);
     refinement.apply(corrected, occluded, start + 3 * tick);
+    assert(norm(corrected[12] - held) < 1e-8); // an alternating pose never wins
+    std::copy_n(open, 21, corrected);
+    refinement.apply(corrected, occluded, start + 4 * tick);
     assert(norm(corrected[12] - open[12]) < norm(held - open[12]));
 
     PoseRefinement moving;
     std::copy_n(open, 21, corrected);
     moving.apply(corrected, observations, start);
     std::copy_n(open, 21, corrected);
-    for (int j = 10; j <= 12; ++j) corrected[j] = observations[j].point;
-    moving.apply(corrected, occluded, start + tick);
-    for (int j = 10; j <= 12; ++j)
+    for (int j = 6; j <= 8; ++j) corrected[j] = observations[j].point;
+    moving.apply(corrected, occluded, start + tick, true);
+    for (int j = 6; j <= 8; ++j)
         assert(norm(corrected[j] - observations[j].point) < 1e-8);
 
     PoseRefinement wrist;

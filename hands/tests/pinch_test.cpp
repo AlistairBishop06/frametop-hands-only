@@ -294,12 +294,19 @@ static void TestMercuryPinch() {
     p.other_finger = 12;
     Pinch pinch(p);
     int64_t now = 1'000'000'000;
-    const auto step = [&](double solved, double observed, bool stereo, double other, int curled = 0, int frames = 30) {
+    const auto step = [&](double solved, double observed, bool stereo, double other, int curled = 0,
+                          int frames = 30, double raw = -1, bool supported = false, bool raw_open = false) {
         Hand hand = MakeHand(solved, false, {}, other, curled);
         hand.mercury = true;
         hand.frames = frames;
         hand.nviews = stereo ? 2 : 1;
         hand.stereo_pinch[0] = observed;
+        hand.model_pinch[0] = raw;
+        hand.supported_pinch = supported ? 1 : 0;
+        if (raw_open) {
+            hand.model_curl[0] = hand.model_curl[1] = 1.1;
+            hand.model_curl[2] = hand.model_curl[3] = 1.7;
+        }
         pinch.update({&hand}, {}, now += kFrame);
         return bool(pinch.side(1).flags & FH_PINCH_DOWN);
     };
@@ -318,6 +325,25 @@ static void TestMercuryPinch() {
     CHECK(!step(0.065, -1, false, 0.080), "arm the pinch with open fingers");
     CHECK(!step(0.029, -1, false, 0.031), "near-close is not a tap when the middle finger is also close");
     CHECK(step(0.020, 0.012, true, 0.070, 0b0011), "a clear index pinch allows a relaxed middle finger");
+    pinch = Pinch(p);
+    CHECK(!step(0.036, -1, false, 0.070), "a mildly open settled hand can arm");
+    CHECK(step(0.056, -1, false, 0.070, 0, 30, 0.019),
+          "the display can lag behind while the solver begins the pinch");
+    pinch = Pinch(p);
+    CHECK(!step(0.055, -1, true, 0.085), "open to prepare a stereo pinch");
+    CHECK(step(0.061, 0.019, true, 0.080, 0, 30, 0.061, true),
+          "adjacent stereo landmarks can verify contact when the solver disagrees");
+    pinch = Pinch(p);
+    CHECK(!step(0.044, -1, true, 0.073), "start a near-contact motion");
+    CHECK(step(0.032, -1, true, 0.063), "a deliberate closing motion can also help in stereo");
+    pinch = Pinch(p);
+    CHECK(!step(0.060, -1, false, 0.080), "arm before a brief fist-like frame");
+    CHECK(!step(0.019, -1, false, 0, 0b1111), "a fist-like frame cannot start a pinch");
+    CHECK(step(0.019, -1, false, 0.070, 0b0011), "one bad curl frame cannot block a real pinch");
+    pinch = Pinch(p);
+    CHECK(!step(0.060, -1, false, 0.080), "arm before the displayed fingers go stale");
+    CHECK(step(0.019, -1, false, 0, 0b1111, 30, 0.019, false, true),
+          "a stale displayed fist cannot veto the current solver's pinch");
 }
 
 int main() {

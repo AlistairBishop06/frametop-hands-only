@@ -642,6 +642,7 @@ int main(int argc, char **argv) {
     // all four to meet then left 6-7 sets a second; out of step, sets hold the side pair alone
     // (until the uppers keep meeting them again).
     std::vector<std::string> lead, follow;
+    bool upper_driving = false;
     for (auto &[name, i] : index)
         (!have_sides || name == "slam_left" || name == "slam_right" ? lead : follow).push_back(name);
     bool follow_in_step = true;
@@ -680,13 +681,11 @@ int main(int argc, char **argv) {
             if (follow_in_step && follow_rate < 0.5) {
                 follow_in_step = false;
                 for (const std::string &name : follow) tracker.drop_camera(name);
-                std::printf("upper cameras out of step with the side ones (XRService's \"upper camera driver not in-sync\", "
-                            "after a colour module hot plug): tracking with the side pair alone. Taking the headset off "
-                            "and putting it back on may bring them back.\n");
+                std::printf("camera pairs out of step: tracking with the %s pair alone\n", upper_driving ? "upper" : "side");
                 std::fflush(stdout);
             } else if (!follow_in_step && follow_rate > 0.95) {
                 follow_in_step = true;
-                std::printf("upper cameras in step with the side ones again: tracking with all four\n");
+                std::printf("side and upper cameras in step again\n");
                 std::fflush(stdout);
             }
         }
@@ -722,6 +721,15 @@ int main(int argc, char **argv) {
     std::map<std::string, uint64_t> lit_seen;   // per colour camera: the frame last counted for the light
     const uint64_t start = mono_ns();
     uint64_t t_status = start, next_ns = 0, t_want = 0, t_glog = 0;
+    uint64_t last_capture_ns = 0;
+    const auto sleep_offset = []() -> int64_t {
+        timespec boot{};
+        const uint64_t before = mono_ns();
+        if (clock_gettime(CLOCK_BOOTTIME, &boot) != 0) return 0;
+        return int64_t(boot.tv_sec) * 1'000'000'000 + boot.tv_nsec -
+               int64_t(before + (mono_ns() - before) / 2);
+    };
+    int64_t suspend_offset = sleep_offset();
     mercury_tracking::FrameCadence mercury_cadence;
     int last_color_request = 0;
     int tracking_hz = framehands::TrackingHz(setting(framehands::kTrackingRateKey));
@@ -733,6 +741,21 @@ int main(int argc, char **argv) {
     // The mono cameras' delay from capture to dequeue (their capture clock is CLOCK_MONOTONIC_RAW),
     // to place the colour frames, whose capture clock is their own (see the top).
     double mono_delay_ns = -1;
+    const auto reset_capture = [&] {
+        next_ns = next_acquisition_ns = last_capture_ns = 0;
+        pair_votes = 0;
+        prev_t0 = prev_t1 = 0;
+        mono_delay_ns = -1;
+        tracker.reset_stream();
+        if (mercury) mercury->reset_stream();
+        if (gestures_on) {
+            const int64_t now = mono_ns();
+            pinch.release(now);
+            middle.release(now);
+            grip.release(now);
+            if (publish) gestures.write(pinch, grip, now, &middle);
+        }
+    };
     const std::string want_file = run_dir() + "/color-fps";
     // A reader that needs the full rate writes it to want-hz and keeps the file fresh.
     // while a hand is near one of its panels (a poke's latency at 15 Hz doubles). Older than 1 s
@@ -820,6 +843,30 @@ int main(int argc, char **argv) {
             --n;
         }
         return frames;
+    };
+    fh_frames::PairRecovery pair_recovery;
+    const bool have_upper_pair = index.count(upper_stereo[0]) && index.count(upper_stereo[1]);
+    const auto recent_pair_time = [&](const Mercury::Pair &names, uint64_t now) -> uint64_t {
+        const auto pair = fh_frames::latest_pair(recent_frames(index.at(names[0]), 0),
+                                                  recent_frames(index.at(names[1]), 0));
+        const uint64_t dq = std::min(pair[0].dequeue, pair[1].dequeue);
+        return dq && dq <= now && now - dq < 150'000'000 ? dq : 0;
+    };
+    const auto select_leading_pair = [&](bool upper) {
+        const auto &pair = upper ? upper_stereo : side_stereo;
+        if (!mercury->add_pair(pair, used)) return;
+        upper_driving = upper;
+        mono_stereo = pair;
+        lead.assign(pair.begin(), pair.end());
+        follow.clear();
+        for (const auto &[name, camera] : index)
+            if (name != pair[0] && name != pair[1]) follow.push_back(name);
+        follow_in_step = false;
+        follow_rate = 0;
+        prev_t0 = prev_t1 = next_ns = next_acquisition_ns = 0;
+        pair_votes = 0;
+        std::printf("camera timing recovery: using the %s pair\n", upper ? "upper" : "side");
+        std::fflush(stdout);
     };
     // Pick a fresh synchronized pair using the colour cameras' own clock,
     // then map its timestamp onto the mono cameras' capture clock.
@@ -943,6 +990,18 @@ int main(int argc, char **argv) {
                 tracking_hz = new_rate;
                 next_ns = 0;
                 if (track) std::printf("tracking rate limit: %d Hz\n", tracking_hz);
+            }
+            const int64_t offset = sleep_offset();
+            if (offset - suspend_offset > 250'000'000) {
+                std::printf("resuming: resetting camera timing and pose history\n");
+                reset_capture();
+                pair_recovery = {};
+            }
+            suspend_offset = offset;
+            if (mercury && !parked && mode != Cams::Color && have_sides && have_upper_pair && !rec && !g_record) {
+                const bool upper = pair_recovery.use_upper(recent_pair_time(side_stereo, t_flag_check),
+                    recent_pair_time(upper_stereo, t_flag_check), upper_driving);
+                if (upper != upper_driving) select_leading_pair(upper);
             }
             if (handCalibration) handCalibration->Poll(t_flag_check);
             if (stat(flag_file.c_str(), &flag_st) == 0 && flag_st.st_uid == getuid()) take_flag();
@@ -1097,6 +1156,11 @@ int main(int argc, char **argv) {
                     continue;
                 }
             }
+            if (last_capture_ns > t0 && last_capture_ns - t0 > 150'000'000 &&
+                lead_dq <= now0 && now0 - lead_dq < 200'000'000) {
+                std::printf("camera clock changed: resetting capture deadlines\n");
+                reset_capture();
+            }
             // Sets below the tracking cadence need no upper frames. Their
             // synchronisation is still sampled by note_step on the next set.
             if (track && !rec && !g_record && t0 < next_ns) {
@@ -1208,6 +1272,7 @@ int main(int argc, char **argv) {
             }
         }
 
+        last_capture_ns = tmin;
         std::vector<const Hand *> hands, acquired;
         std::vector<Seen> views, observations, flag_views;
         bool sample_sides = checking;
@@ -1256,7 +1321,7 @@ int main(int argc, char **argv) {
             hands = tracker.step(images, int64_t(tmin));
             views = tracker.views_now();
         }
-        const uint64_t capture = uint64_t(int64_t(tmin) - raw_off);   // CLOCK_MONOTONIC
+        const uint64_t capture = fh_frames::capture_time(tmin, dq, raw_off);   // CLOCK_MONOTONIC
         std::vector<Seen> side_views;   // the tracker's views, plus the side check's own looks
         if (sample_sides) {
             side_views = mercury ? observations : views;

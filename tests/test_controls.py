@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -373,6 +374,40 @@ class ControlTests(unittest.TestCase):
                           if entry["output"] == "/actions/lasermouse/in/Pointer"},
                          {f"{role}/pose/tip" for role in
                           ("/user/hand/left", "/user/hand/right", "/user/treadmill")})
+
+    def test_slow_tracking_restarts_tracker_then_broker_and_ignores_sleep(self):
+        recovery = cli.TrackingRecovery()
+        stream = ((11, 22), [(100, True), (4, False)])
+        self.assertEqual(recovery.observe(0, stream, 200), ())
+        for tick in (2, 4, 6, 8):
+            asleep = (stream[0], [(100, True), (4 + 2 * tick, False)])
+            self.assertEqual(recovery.observe(tick, asleep, 200), ())
+        for tick in (10, 12):
+            waking_slowly = (stream[0], [(100 + tick - 8, True), (20 + 2 * tick, False)])
+            self.assertEqual(recovery.observe(tick, waking_slowly, 200 + tick), ())
+        self.assertEqual(recovery.observe(14, (stream[0], [(106, True)]), 214), (cli.UNITS[1],))
+        for tick in (16, 18, 20, 22, 24):
+            still_slow = (stream[0], [(106 + tick, True)])
+            self.assertEqual(recovery.observe(tick, still_slow, 2 * tick), ())
+        self.assertEqual(recovery.observe(26, (stream[0], [(132, True)]), 52), cli.UNITS[:2])
+
+    def test_camera_activity_counts_live_mono_and_colour_but_skips_dark_frames(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "RUN", Path(temp)), \
+             patch.object(cli.time, "monotonic_ns", return_value=2_000_000_000):
+            header = bytearray(64 + 8 * 160)
+            struct.pack_into("<8sIIIIQqQ", header, 0, b"FHRING01", 1, len(header), 3, 0,
+                             len(header), 42, 1_900_000_000)
+            for i, (latest, flags) in enumerate(((120, 0), (90, 1), (8, 2))):
+                struct.pack_into("<Q", header, 64 + i * 160 + 104, latest)
+                struct.pack_into("<I", header, 64 + i * 160 + 128, flags)
+            ring = cli.RUN / "cam-ring"
+            ring.write_bytes(header)
+            identity, cameras = cli.camera_activity()
+            self.assertEqual(identity[1], 42)
+            self.assertEqual(cameras, [(120, True), (8, False)])
+            struct.pack_into("<Q", header, 40, 1)
+            ring.write_bytes(header)
+            self.assertIsNone(cli.camera_activity())
 
     def test_watchdog_is_only_enabled_when_tracking_is_autostarted(self):
         from types import SimpleNamespace

@@ -98,7 +98,7 @@ extern "C" void fh_mercury_destroy(void *tracker) {
     delete static_cast<Engine *>(tracker);
 }
 
-extern "C" bool fh_mercury_track_v2(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
+extern "C" bool fh_mercury_track_v3(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
                                     const MercurySeed (*seeds)[2], const float *palm_sizes, MercuryPose *poses) {
     auto &engine = *static_cast<Engine *>(tracker);
     xrt_frame input[2]{};
@@ -171,16 +171,44 @@ extern "C" bool fh_mercury_track_v2(void *tracker, const MercuryFrame *frames, i
             }
         }
         if (!pose.views) continue;
+        for (int i = 0; i < 2; ++i)
+            pose.model_pinch[i] = norm(fitted[4] - fitted[mercury_tracking::kTips[i + 1]]);
+        for (int i = 0; i < 4; ++i) {
+            const int base = 5 + 4 * i;
+            const double palm = norm(fitted[base] - fitted[0]);
+            pose.model_curl[i] = palm > 0.02 ? norm(fitted[base + 3] - fitted[0]) / palm : -1;
+        }
         if (pose.views == 3) {
-            const auto usable_tip = [&](int j) { return seen[j].valid && norm(seen[j].point - fitted[j]) <= 0.04; };
-            if (usable_tip(4)) {
-                for (int i = 0; i < 2; ++i) {
-                    const int finger = mercury_tracking::kTips[i + 1];
-                    if (usable_tip(finger)) pose.stereo_pinch[i] = norm(seen[4].point - seen[finger].point);
-                }
+            const auto near_fit = [&](int j) { return seen[j].valid && norm(seen[j].point - fitted[j]) <= 0.04; };
+            const auto supported = [&](int j) {
+                return seen[j].valid && near_fit(j - 1) &&
+                    mercury_tracking::similar_length(fitted[j] - fitted[j - 1],
+                        seen[j].point - seen[j - 1].point, 0.55, 1.45);
+            };
+            for (int i = 0; i < 2; ++i) {
+                const int tip = mercury_tracking::kTips[i + 1];
+                const bool strong = supported(4) && supported(tip);
+                if (strong || (near_fit(4) && near_fit(tip)))
+                    pose.stereo_pinch[i] = norm(seen[4].point - seen[tip].point);
+                if (strong) pose.supported_pinch |= 1u << i;
             }
         }
-        engine.refinement[hand].apply(fitted, seen, capture_ns);
+
+        bool contact = (pose.supported_pinch & 1u) && pose.stereo_pinch[0] < 0.034 &&
+                       pose.stereo_pinch[0] + 0.008 <
+                           (pose.stereo_pinch[1] >= 0 ? pose.stereo_pinch[1] : pose.model_pinch[1]);
+        if (!contact && pose.views != 3 && pose.model_pinch[0] < 0.037 &&
+            pose.model_pinch[0] + 0.008 < pose.model_pinch[1]) {
+            const int view = pose.views == 1 ? 0 : 1;
+            const auto &obs = observations[view];
+            if (obs.keypoints_in_scaled_stereographic[4].confidence_xy >= 0.4f &&
+                obs.keypoints_in_scaled_stereographic[8].confidence_xy >= 0.4f) {
+                const auto &camera = engine.cameras[view];
+                const double angular_gap = norm(observed_ray(camera, obs, 4) - observed_ray(camera, obs, 8));
+                contact = angular_gap * norm(fitted[4] - origins[view]) < 0.025;
+            }
+        }
+        engine.refinement[hand].apply(fitted, seen, capture_ns, contact);
         for (int j = 0; j < 21; ++j) {
             std::copy_n(fitted[j].begin(), 3, pose.joints[j]);
             pose.error[j] = -1;

@@ -144,7 +144,7 @@ private:
         double d;
         V3 palm;
     };
-    bool dip_fires(int s, int64_t t_ns, double d, double other, const V3 &palm) const;
+    bool dip_fires(int s, int64_t t_ns, double d, double other, const V3 &palm, bool assisted) const;
     std::deque<Sample> recent_[2];
     int recent_id_[2] = {0, 0};
     bool dip_[2] = {false, false};      // the pinch down began on a dip and hasn't reached begin_m
@@ -156,6 +156,7 @@ private:
     int64_t open_since_[2] = {0, 0};   // the first frame of this run past end_m
     int64_t seen_ns_[2] = {0, 0};
     bool held_[2] = {false, false};  // a close held back (palm down, a fist) that hasn't opened yet
+    bool last_fist_[2]{};
 };
 
 struct GripParams {

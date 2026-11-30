@@ -27,7 +27,7 @@ bool Mercury::open(const std::filesystem::path &library, const std::filesystem::
     }
     create_ = reinterpret_cast<decltype(create_)>(dlsym(library_, "fh_mercury_create"));
     destroy_ = reinterpret_cast<decltype(destroy_)>(dlsym(library_, "fh_mercury_destroy"));
-    process_ = reinterpret_cast<decltype(process_)>(dlsym(library_, "fh_mercury_track_v2"));
+    process_ = reinterpret_cast<decltype(process_)>(dlsym(library_, "fh_mercury_track_v3"));
     if (create_ && destroy_ && process_) return true;
     error = "Mercury library is missing a required entry point";
     return false;
@@ -65,6 +65,13 @@ void Mercury::remove_pair(const Pair &pair) {
     if (std::find(last_pose_pairs_.begin(), last_pose_pairs_.end(), &it->first) != last_pose_pairs_.end()) reset();
     destroy_(it->second);
     engines_.erase(it);
+}
+
+void Mercury::reset_stream() {
+    reset();
+    for (const auto &[pair, engine] : engines_) destroy_(engine);
+    engines_.clear();
+    interval_ = 0.10;
 }
 
 std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::string, Image> &images,
@@ -167,6 +174,9 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         hand.has_pts = true;
         hand.mercury = true;
         std::copy_n(pose.stereo_pinch, 2, hand.stereo_pinch);
+        std::copy_n(pose.model_pinch, 2, hand.model_pinch);
+        std::copy_n(pose.model_curl, 4, hand.model_curl);
+        hand.supported_pinch = pose.supported_pinch;
         hand.nviews = nviews;
         views_ += hand.nviews;
         hand.eye = eye;

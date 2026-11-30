@@ -29,8 +29,11 @@ constexpr int kWrist = 0, kFingers[4][2] = {{5, 8}, {9, 12}, {13, 16}, {17, 20}}
 
 double mercury_gap(const Hand &h, int tip, double solved) {
     if (!h.mercury || (tip != 8 && tip != 12)) return solved;
-    const double measured = h.stereo_pinch[tip == 8 ? 0 : 1];
-    return measured >= 0 && std::abs(measured - solved) <= 0.035 ? measured : solved;
+    const int slot = tip == 8 ? 0 : 1;
+    if (h.model_pinch[slot] >= 0) solved = h.model_pinch[slot];
+    const double measured = h.stereo_pinch[slot];
+    return measured >= 0 && ((h.supported_pinch & (1u << slot)) || std::abs(measured - solved) <= 0.035) ?
+               measured : solved;
 }
 
 // Each finger's curl (see GripParams), and the thumb tip's distance from the index tip (m):
@@ -146,17 +149,17 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
         if (own && h->frames < p_.min_frames) own = false;
         // the fist guard: the index and middle both curled (see PinchParams::fist_curl)
         double f[4], unused_thumb;
-        const bool curled = curls(*h, views, f, &unused_thumb);
+        const bool have_model_curl = h->mercury &&
+            std::all_of(h->model_curl, h->model_curl + 4, [](double v) { return v >= 0; });
+        if (have_model_curl) std::copy_n(h->model_curl, 4, f);
+        const bool curled = have_model_curl || curls(*h, views, f, &unused_thumb);
         for (int k = 0; k < 4; ++k) curl[s][k] = curled ? f[k] : -1;
-        const bool other_fingers_open = h->mercury && curled && std::max(f[2], f[3]) >= p_.fist_curl + 0.15 &&
-                                        d + 0.008 < other_d[s];
         const bool fist = p_.fist_curl > 0 && curled && f[0] < p_.fist_curl && f[1] < p_.fist_curl &&
-                          !other_fingers_open;
-        // With one camera, a real fast tap can stop a few millimetres short in
-        // the model. The dip rule still requires a clear closing motion and
-        // separation from the other fingertip before it can count as a tap.
-        const bool one_camera_tap = h->mercury && h->nviews == 1 && tip == 8;
-        const bool try_dip = p_.dip || (one_camera_tap && d < p_.begin_m + 0.006);
+                          (!h->mercury || std::max(f[2], f[3]) < p_.fist_curl + 0.10);
+        // A distinct index close can be a few millimetres wide in the solver.
+        // Require a recent closing motion and separation from the middle tip.
+        const bool assisted = h->mercury && tip == 8 && d < p_.begin_m + 0.010 && d + 0.010 < other_d[s];
+        const bool try_dip = p_.dip || assisted;
         // Where the pinch is, for drags: the index and middle knuckles, which hold still while
         // the fingers open and close. The point between the tips moved 1-2 cm as a pinch
         // opened, so every release dragged the pointer off what it pressed (headset test,
@@ -166,6 +169,7 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
         if (recent_id_[s] != h->id) {
             recent_[s].clear();
             recent_id_[s] = h->id;
+            last_fist_[s] = false;
             if (h->mercury) held_[s] = true; // arm only after seeing the acquired hand open
         }
         auto begin = [&](bool dip) {
@@ -187,7 +191,8 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
         if (!down) {
             // a close held back (palm down) has to open again before a pinch can begin, so
             // turning the hand with the fingers still closed doesn't start one
-            if (d > p_.end_m && (!h->mercury || h->frames >= 3)) held_[s] = false;
+            const double arm_gap = h->mercury ? std::min(p_.end_m, p_.begin_m + 0.009) : p_.end_m;
+            if (d > arm_gap && (!h->mercury || h->frames >= 3)) held_[s] = false;
             if (grips(h->id) || other_down(h->id)) {
                 // closed, or the other pinch is down on it: no pinch until it opens
             } else if (d < p_.begin_m && !own) {
@@ -195,14 +200,15 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
             } else if (fist) {
                 // a fist, not a pinch (nor a dip); like a close held back, the fingers have to open
                 // again before one can begin: a fist's curls flicker over fist_curl for a frame
-                if (d < p_.begin_m && !held_[s]) held_[s] = true, ++fist_held[s];
+                if (d < p_.begin_m && !held_[s] && (!h->mercury || last_fist_[s]))
+                    held_[s] = true, ++fist_held[s];
             } else if (d < p_.begin_m && !held_[s] && palm_down[s] > p_.palm_down_max) {
                 held_[s] = true;
                 ++held_back[s];
             } else if (d < p_.begin_m && !held_[s]) {
                 begin(false);
             } else if (try_dip && own && !held_[s] && palm_down[s] <= p_.palm_down_max &&
-                       dip_fires(s, t_ns, d, other_d[s], palm)) {
+                       dip_fires(s, t_ns, d, other_d[s], palm, assisted)) {
                 begin(true);
             }
         } else {
@@ -228,12 +234,14 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
                 open_frames_[s] = 0;   // closed again (a drag: firmly)
             }
         }
+        last_fist_[s] = fist;
         if (p_.dip || (h->mercury && tip == 8)) recent_[s].push_back({t_ns, d, palm});
     }
 }
 
-bool Pinch::dip_fires(int s, int64_t t_ns, double d, double other, const V3 &palm) const {
-    if (d >= p_.dip_max_m || (p_.other_finger && other >= 0 && other < p_.dip_other_min_m)) return false;
+bool Pinch::dip_fires(int s, int64_t t_ns, double d, double other, const V3 &palm, bool assisted) const {
+    const double max_gap = assisted ? std::max(p_.dip_max_m, p_.begin_m + 0.010) : p_.dip_max_m;
+    if (d >= max_gap || (p_.other_finger && other >= 0 && other < p_.dip_other_min_m)) return false;
     // the highest distance within dip_win_s, and the palm's travel over the last 150 ms
     double high = 0;
     const Sample *old = nullptr;
@@ -243,7 +251,9 @@ bool Pinch::dip_fires(int s, int64_t t_ns, double d, double other, const V3 &pal
         if (!old && age <= 0.15) old = &x;
     }
     const double speed = old ? norm(palm - old->palm) / std::max((t_ns - old->t_ns) / 1e9, 1e-3) : 0;
-    return high - d >= p_.dip_drop_m && d <= high * (1 - p_.dip_rel) && high <= kDipFromMax && speed < p_.dip_speed_max;
+    const double drop = assisted ? std::max(p_.dip_drop_m, 0.010) : p_.dip_drop_m;
+    const double fraction = assisted ? std::min(p_.dip_rel, 0.25) : p_.dip_rel;
+    return high - d >= drop && d <= high * (1 - fraction) && high <= kDipFromMax && speed < p_.dip_speed_max;
 }
 
 void Pinch::end(int s, int64_t t_ns, bool lost) {
