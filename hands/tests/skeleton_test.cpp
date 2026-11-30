@@ -1,7 +1,7 @@
 // Unit tests for the skeleton fit (track/skeleton.h) on made-up hands: poses within the
 // joint limits are posed with the forward kinematics, noise is added, and the fit has to give
 // them back. No models, no recordings. make check (in the dev container) builds and runs it.
-#include "../track/skeleton.h"
+#include "../track/guided_calibration.h"
 
 #include <chrono>
 #include <cstdio>
@@ -170,17 +170,28 @@ int main() {
 
         Skeleton::pose(truth, -1, rotation, wrist, q, pts, frames);
         sk.update(left, pts, false, 0.05, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
+        CHECK(sample.progress() == 0);
+        Skeleton::pose(truth, 1, rotation, wrist, q, pts, frames);
+        // A fitted Mercury pose still drives the renderer but does not supply
+        // evidence for hand shape measurements, even with a small residual.
+        sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000, false);
+        CHECK(right.valid && sample.progress() == 0 && sk.calibration(1).progress() == 0);
+        sk.update(right, pts, true, 0.95, 1, -1, nullptr, {}, 1, ns += 33'000'000);
+        CHECK(sample.progress() == 0);
+
         q[9] = 75 * M_PI / 180;
         Skeleton::pose(truth, 1, rotation, wrist, q, pts, frames);
-        sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
-        q[9] = 0;
-        Skeleton::pose(truth, 1, rotation, wrist, q, pts, frames);
-        sk.update(right, pts, true, 0.95, 1, -1, nullptr, {}, 1, ns += 33'000'000);
-        CHECK(sample.samples(0) == 0);
-
         for (int i = 0; i < Calibration::kSettle; ++i)
             sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
-        CHECK(sample.settled() == 1);
+        CHECK(sample.samples(0) == Calibration::kSettle);
+        CHECK(sample.samples(18) == 0 && sample.settled() == 0);
+        CHECK(sample.progress() > 0.5 && sample.progress() < 1);
+
+        q[9] = 0;
+        Skeleton::pose(truth, 1, rotation, wrist, q, pts, frames);
+        for (int i = 0; i < Calibration::kSettle; ++i)
+            sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
+        CHECK(sample.settled() == 1 && sample.progress() == 1);
         sk.capture_calibration(0, nullptr);
         std::stringstream profile;
         sample.save(profile);
@@ -195,6 +206,52 @@ int main() {
         CHECK(!loaded.load(invalid) && loaded.settled() == 1);
         fresh.use_calibration({}, {});
         CHECK(fresh.calibration(1).settled() == 0);
+    }
+
+    // Exercise the dashboard request and status protocol through both hands.
+    {
+        char directory[] = "/tmp/framehands-calibration.XXXXXX";
+        if (!mkdtemp(directory)) return 1;
+        const std::filesystem::path runtime(directory);
+        const auto request = runtime / "hand-calibration-request";
+        const auto status = runtime / "hand-calibration-status";
+        const auto profile = runtime / "profile";
+        const uint64_t token = 1'000'000'000;
+        uint64_t now = token;
+        const auto check_status = [&](const char *state, int first, int last) {
+            std::ifstream in(status);
+            uint64_t received = 0;
+            int percent = -1;
+            std::string phase;
+            in >> received >> phase >> percent;
+            CHECK(received == token && phase == state && percent >= first && percent <= last);
+        };
+        Skeleton sk;
+        hand_calibration::Session session(sk, runtime, profile);
+        CHECK(hand_calibration::Write(request, std::to_string(token) + " capture\n"));
+        session.Poll(now);
+        check_status("left", 0, 0);
+        for (int side : {-1, 1}) {
+            const bool right = side > 0;
+            const Shape truth = Skeleton::canonical(right ? 1.15 : 0.95);
+            double q[kParams]{};
+            V3 points[21];
+            Rot frames[21];
+            Fit fit;
+            Skeleton::pose(truth, side, Rot{}, {0, -0.2, -0.4}, q, points, frames);
+            for (int i = 0; i < Calibration::kSettle; ++i) {
+                now += 33'000'000;
+                sk.update(fit, points, right, right ? 0.95 : 0.05, 2, 0.001, nullptr, {}, 1, int64_t(now));
+                session.Poll(now);
+                if (i == Calibration::kSettle / 2) check_status(right ? "right" : "left", 5, 95);
+            }
+            check_status(right ? "saved" : "right", 0, 0);
+        }
+        Skeleton restored;
+        hand_calibration::Session restart(restored, runtime, profile);
+        CHECK(restored.calibration(-1).settled() == 1 && restored.calibration(1).settled() == 1);
+        CHECK(restored.shape(-1, 1).len[5] < restored.shape(1, 1).len[5]);
+        for (const auto &path : {request, status, profile, runtime}) std::filesystem::remove(path);
     }
 
     // a left hand stuck fitted as a right one (the mirror won while its fingers were straight)

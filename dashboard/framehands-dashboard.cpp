@@ -510,8 +510,8 @@ void PaintCalibration(bool tracking) {
     std::string second = "Keep your fingers straight and comfortably spread.";
     if (measuring) {
         title = calibration.state == "left" ? "Open your left hand" : "Open your right hand";
-        first = "Hold it in front of you with your fingers spread.";
-        second = "Turn your wrist slightly, keeping your fingers straight.";
+        first = "Keep your hand near the centre of your view.";
+        second = "Spread your fingers and slowly turn your wrist.";
     } else if (calibration.state == "waiting") {
         title = "Waiting for hand tracking";
         first = "Keep the dashboard open.";

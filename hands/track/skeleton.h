@@ -55,6 +55,7 @@ public:
     // Estimates, blended with prior (a Shape) while few samples are in.
     Shape shape(const Shape &prior) const;
     double settled() const;   // 0..1: the least-sampled quantity's share of kSettle
+    double progress() const;  // 0..1: share of the total measurements collected
     int samples(int k) const { return n_[k]; }
     bool load(std::istream &in);
     void save(std::ostream &out) const;
@@ -114,12 +115,13 @@ public:
     // residual (m, stereo: the landmarks' median) and res_pt (each landmark's, or null), eye (the views' camera centre, for which way depth is), the
     // hand's size against the model's (Hand::scale).
     void update(Fit &f, const V3 pts[21], bool right, double right_score, int nviews, double residual,
-                const double *res_pt, V3 eye, double scale, int64_t t_ns);
+                const double *res_pt, V3 eye, double scale, int64_t t_ns, bool learn_shape = true);
     // The head's up direction, for the arm model (default: the head frame's +y).
     void set_up(V3 up) { up_ = unit(up); }
     const Calibration &calibration(int side) const { return cal_[side > 0]; }
     void use_calibration(const Calibration &left, const Calibration &right) { cal_[0] = left; cal_[1] = right; }
     void capture_calibration(int side, Calibration *sample) { capture_side_ = side; capture_ = sample; }
+    bool capturing_calibration() const { return capture_ != nullptr; }
     Shape shape(int side, double scale) const;   // the side's current estimate
     static Shape canonical(double scale);        // the model's average hand, times scale
     const Params &params() const { return p_; }

@@ -338,6 +338,12 @@ double Calibration::settled() const {
     return double(least) / kSettle;
 }
 
+double Calibration::progress() const {
+    int total = 0;
+    for (int samples : n_) total += std::min(samples, kSettle);
+    return double(total) / (kSettle * kQuantities);
+}
+
 bool Calibration::load(std::istream &in) {
     Calibration saved;
     for (int k = 0; k < kQuantities; ++k) {
@@ -614,7 +620,7 @@ V3 Skeleton::elbow(V3 wrist, V3 mid_knuckle, int side, double forearm, V3 up) {
 }
 
 void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, int nviews, double residual,
-                      const double *res_pt, V3 eye, double scale, int64_t t_ns) {
+                      const double *res_pt, V3 eye, double scale, int64_t t_ns, bool learn_shape) {
     const auto t0 = std::chrono::steady_clock::now();
     const bool continuing = f.valid && t_ns > f.ns && t_ns - f.ns < 300'000'000;
     f.valid = false;
@@ -690,7 +696,8 @@ void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, 
     f.flipped = side != model_side;
 
     // learn the bone lengths from clean stereo frames, in the hand's own palm frame
-    if (nviews >= 2 && residual >= 0 && residual <= 0.004 && side == model_side && std::fabs(right_score - 0.5) > 0.3) {
+    if (learn_shape && nviews >= 2 && residual >= 0 && residual <= 0.004 &&
+        side == model_side && std::fabs(right_score - 0.5) > 0.3) {
         bool pt_ok[21];
         for (int i = 0; i < 21; ++i) pt_ok[i] = !res_pt || (res_pt[i] >= 0 && res_pt[i] <= 0.004);
         Rot M;
@@ -698,19 +705,18 @@ void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, 
             V3 local[21];
             const Rot Mt = M.t();
             for (int i = 0; i < 21; ++i) local[i] = mirror(Mt * (pts[i] - pts[0]), side);
-            bool ok[5];
-            bool capture_open = capture_ && side == capture_side_;
+            bool ok[5], open[5];
             for (int c = 0; c < 5; ++c) {
                 const int b = kChainBase[c];
                 // bent fingers hide their own joints from the cameras: only fairly straight ones
                 const double bend = angle(local[b + 1] - local[b], local[b + 2] - local[b + 1]) +
                                     angle(local[b + 2] - local[b + 1], local[b + 3] - local[b + 2]);
                 ok[c] = bend < 90 * D;
-                capture_open = capture_open && bend < (c == 0 ? 90 : 55) * D;
+                open[c] = bend < (c == 0 ? 90 : 55) * D;
             }
             cal_[side > 0].add(local, pt_ok, ok);
-            if (capture_open)
-                capture_->add(local, pt_ok, ok);
+            if (capture_ && side == capture_side_ && std::count(open, open + 5, true) >= 3)
+                capture_->add(local, pt_ok, open);
         }
     }
 

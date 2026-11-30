@@ -770,9 +770,9 @@ std::vector<const Hand *> Tracker::step(const std::map<std::string, Image> &imag
     // the skeleton fit, after the pairing so it fits the side that's published
     for (const Hand *p : out) {
         Hand &h = hands_[p->id];
-        if (skeleton_on_)
+        if (skeleton_on_ || skel_.capturing_calibration())
             skel_.update(h.fit, h.pts, h.right(), h.right_score, h.nviews, h.residual, h.res_pt, h.eye, h.scale, t_ns);
-        else
+        if (!skeleton_on_)
             h.fit.valid = false;
     }
     // views split off by a failed triangulation start over as new hands next frame, unless they

@@ -29,10 +29,64 @@
  			continue;
  		}
  
-@@ -808,6 +804,29 @@
- 		dispatch_and_process_hand_detections(hgt);
+@@ -592,40 +588,13 @@
+-//!@todo This looks like it sucks, but it doesn't given the current architecture.
+-// There are two distinct failure modes here:
+-// * One hand goes over the other hand, and we wish to discard the hand that is being obscured.
+-// * One hand "ate" the other hand: easiest way to see this is by putting your hands close together and shaking them
+-// around.
+-//
+-// If we were only concerned about the first one, we'd do some simple depth testing to figure out which one is
+-// closer to the hand and only discard the further-away hand. But the second one is such a common (and bad)
+-// failure mode that we really just need to stop tracking all hands if they start overlapping.
+-
+-//!@todo I really want to try making a discrete optimizer that looks at recent info and decides whether to drop tracking
+-//! for a hand, switch its handedness or switch to some forthcoming overlapping-hands model. This would likely work by
+-//! pruning impossible combinations, calculating a loss for each remaining option and picking the least bad one.
+-void
+-stop_everything_if_hands_are_overlapping(struct HandTracking *hgt)
+-{
+-	bool ok = true;
+-	for (int view_idx = 0; view_idx < 2; view_idx++) {
+-		hand_region_of_interest left_box = hgt->views[view_idx].regions_of_interest_this_frame[0];
+-		hand_region_of_interest right_box = hgt->views[view_idx].regions_of_interest_this_frame[1];
+-		if (!left_box.found || !right_box.found) {
+-			continue;
+-		}
+-		box_iou::Box this_nbox(left_box.center_px, right_box.size_px);
+-		box_iou::Box other_nbox(right_box.center_px, right_box.size_px);
+-		float iou = box_iou::boxIOU(this_nbox, other_nbox);
+-		if (iou > hgt->tuneable_values.mpiou_any.val) {
+-			HG_DEBUG(hgt, "Stopped tracking because iou was %f in view %d", iou, view_idx);
+-			ok = false;
+-			break;
+-		}
+-	}
+-	if (!ok) {
+-		for (int view_idx = 0; view_idx < 2; view_idx++) {
+-			for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+-				hgt->views[view_idx].regions_of_interest_this_frame[hand_idx].found = false;
+-			}
+-		}
+-	}
+-}
++// Overlapping crops on one camera are ambiguous. Keep observations from the
++// other camera so a momentary occlusion does not reset both hand tracks.
++void
++discard_overlapping_views(struct HandTracking *hgt)
++{
++	for (auto &view : hgt->views) {
++		auto &left = view.regions_of_interest_this_frame[0];
++		auto &right = view.regions_of_interest_this_frame[1];
++		if (hand_bounding_boxes_iou(left, right) > hgt->tuneable_values.mpiou_any.val) {
++			left.found = right.found = false;
++		}
++	}
++}
+@@ -809,5 +778,28 @@
  	}
  
+-	stop_everything_if_hands_are_overlapping(hgt);
 +	// FrameHands can suggest a region when the camera-specific detector has a clear view.
 +	// Preserve native detections, including when the two detectors disagree on handedness.
 +	for (int hand = 0; hand < 2; ++hand) {
@@ -56,10 +110,10 @@
 +		}
 +	}
 +
- 	stop_everything_if_hands_are_overlapping(hgt);
++	discard_overlapping_views(hgt);
  
  	//!@todo does this go here?
-@@ -882,32 +901,26 @@
+@@ -882,32 +874,26 @@
  
  	// Dispatch the optimizers!
  	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
@@ -107,7 +161,7 @@
  		if (hgt->tuneable_values.scribble_keypoint_model_outputs && hgt->debug_scribble) {
  			for (int view_idx = 0; view_idx < 2; view_idx++) {
  
-@@ -949,7 +962,7 @@
+@@ -949,7 +935,7 @@
  		                  hgt->keypoint_outputs[hand_idx],          //
  		                  !hgt->last_frame_hand_detected[hand_idx], //
  		                  smoothing_factor,
@@ -116,7 +170,7 @@
  		                  hgt->target_hand_size,                           //
  		                  hgt->refinement.hand_size_refinement_schedule_y, //
  		                  hgt->tuneable_values.amt_use_depth.val,
-@@ -975,7 +988,7 @@
+@@ -975,7 +961,7 @@
  		avg_hand_size += out_hand_size;
  		num_hands++;
  

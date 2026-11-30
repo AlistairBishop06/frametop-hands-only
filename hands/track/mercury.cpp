@@ -62,7 +62,7 @@ bool Mercury::add_pair(const Pair &pair, const std::map<std::string, Camera> &ca
 void Mercury::remove_pair(const Pair &pair) {
     const auto it = engines_.find(pair);
     if (it == engines_.end()) return;
-    if (last_pair_ == &it->first) reset();
+    if (std::find(last_pose_pairs_.begin(), last_pose_pairs_.end(), &it->first) != last_pose_pairs_.end()) reset();
     destroy_(it->second);
     engines_.erase(it);
 }
@@ -79,12 +79,6 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
     if (engine == engines_.end()) return {};
     const auto left = images.find(pair[0]), right = images.find(pair[1]);
     if (left == images.end() || right == images.end()) return {};
-    // Every camera pair has its own temporal history. Drop the published IDs
-    // on a pair change so a gesture from one camera cannot carry over to another.
-    if (last_pair_ != &engine->first) {
-        reset();
-        last_pair_ = &engine->first;
-    }
     const auto &a = left->second, &b = right->second;
     const MercuryFrame frames[]{{a.data, a.width, a.height, a.stride}, {b.data, b.width, b.height, b.stride}};
     MercurySeed seeds[2][2]{};
@@ -125,24 +119,50 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
             if (hand.id && gap < 500'000'000) interval_ = std::min(interval_, 0.067);
             continue;
         }
-        if (!hand.id || gap > 300'000'000) {
+        const bool new_hand = !hand.id || gap > mercury_tracking::kTrackGapNs;
+        V3 points[21], eye{};
+        const int nviews = pose.views == 3 ? 2 : 1;
+        for (int cam = 0; cam < 2; ++cam)
+            if (pose.views & (1 << cam)) eye = eye + cameras.at(pair[cam]).origin * (1.0 / nviews);
+        for (int j = 0; j < 21; ++j) std::copy_n(pose.joints[j], 3, points[j].begin());
+        std::array<double, 21> sorted;
+        std::copy_n(pose.error, 21, sorted.begin());
+        std::nth_element(sorted.begin(), sorted.begin() + 10, sorted.end());
+        const double residual = sorted[10];
+        // The published history is in head space. Keep it across camera pairs,
+        // and recognize a handoff even if one hand takes longer to reappear.
+        const bool changed_pair = last_pose_pairs_[i] && last_pose_pairs_[i] != &engine->first;
+        if (!continuity_[i].accept(points, eye, unsigned(pose.views), residual, changed_pair, time)) {
+            interval_ = std::min(interval_, 1.0 / 30);
+            continue;
+        }
+        last_pose_pairs_[i] = &engine->first;
+        if (new_hand) {
             hand = {};
             hand.id = next_id_++;
         }
         hand.side = i;
         hand.right_score = i;
         hand.has_pts = true;
-        hand.nviews = (pose.views & 1 ? 1 : 0) + (pose.views & 2 ? 1 : 0);
+        hand.nviews = nviews;
         views_ += hand.nviews;
-        hand.eye = {};
+        hand.eye = eye;
+        const V3 palm = mercury_tracking::palm_center(points);
+        const V3 delta = palm - hand.last_palm;
+        double finger_speed = 0;
+        if (hand.frames && gap > 0) {
+            const double hz = 1e9 / gap;
+            hand.speed = 0.5 * (hand.speed + std::min(norm(delta) * hz, 5.0));
+            for (int tip : {4, 8, 12, 16, 20})
+                finger_speed = std::max(finger_speed, norm(points[tip] - hand.pts[tip] - delta) * hz);
+        }
         for (int j = 0; j < 21; ++j) {
-            std::copy_n(pose.joints[j], 3, hand.pts[j].begin());
+            hand.pts[j] = points[j];
             hand.smooth[j] = hand.pts[j]; // Mercury's solver already uses earlier frames.
         }
         for (int cam = 0; cam < 2; ++cam) {
             if (!(pose.views & (1 << cam))) continue;
             const Camera &camera = cameras.at(pair[cam]);
-            hand.eye = hand.eye + camera.origin * (1.0 / hand.nviews);
             if (!flag_views) continue;
             Seen view;
             view.cam = pair[cam];
@@ -159,21 +179,15 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
             flag_views->push_back(std::move(view));
         }
         std::copy_n(pose.error, 21, hand.res_pt);
-        std::array<double, 21> sorted;
-        std::copy_n(pose.error, 21, sorted.begin());
-        std::nth_element(sorted.begin(), sorted.begin() + 10, sorted.end());
-        hand.residual = sorted[10];
-        const V3 palm = (hand.pts[0] + hand.pts[5] + hand.pts[9] + hand.pts[13] + hand.pts[17]) * 0.2;
-        if (hand.frames && gap > 0)
-            hand.speed = 0.5 * (hand.speed + std::min(norm(palm - hand.last_palm) / (gap / 1e9), 5.0));
+        hand.residual = residual;
         hand.last_palm = palm;
         hand.seen_ns = time;
         ++hand.frames;
         if (fit)
             skeleton.update(hand.fit, hand.pts, hand.right(), hand.right_score, hand.nviews,
-                            hand.residual, hand.res_pt, hand.eye, hand.scale, time);
+                            hand.residual, hand.res_pt, hand.eye, hand.scale, time, false);
         active.push_back(&hand);
-        interval_ = std::min(interval_, hand.speed > 0.15 ? 1.0 / 30 : 1.0 / 15);
+        interval_ = std::min(interval_, std::max(hand.speed, finger_speed) > 0.15 ? 1.0 / 30 : 1.0 / 15);
     }
     hand_count_ = active.size();
     stats.step_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

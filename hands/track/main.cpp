@@ -629,10 +629,12 @@ int main(int argc, char **argv) {
     else if (track) std::printf("tracking backend: legacy ncnn, %s%s, %d threads\n",
                                 models.c_str(), int8 ? " (int8)" : "", threads);
     std::optional<hand_calibration::Session> handCalibration;
-    if (publish && skeleton) handCalibration.emplace(tracker.skeleton());
+    if (publish) handCalibration.emplace(tracker.skeleton());
     uint64_t next_acquisition_ns = 0;
     int acquisition_sets = 0, fallback_sets = 0;
+    int pair_votes = 0;
     bool sides_changed = false;
+    mercury_tracking::Fallback mercury_fallback;
     std::map<std::string, std::vector<uint8_t>> pixels;
     // A mono set is the side pair's newer frames (all the mono cameras' without both sides) with
     // the upper pair's from the same moment. XRService keeps the uppers in step with the sides,
@@ -942,6 +944,8 @@ int main(int argc, char **argv) {
                 std::fflush(stdout);
                 if (parked) {
                     if (mercury) mercury->reset();
+                    mercury_fallback = {};
+                    pair_votes = 0;
                     // the hands are gone for every reader, and a gesture down ends, as lost
                     pub.write({}, mono_ns());
                     if (gestures_on) {
@@ -967,6 +971,11 @@ int main(int argc, char **argv) {
         }
         const uint64_t now0 = mono_ns();
         const int64_t raw_off = raw_minus_mono_ns();
+        const bool calibrating = tracker.skeleton().capturing_calibration();
+        const auto needs_acquisition = [&](uint64_t capture_ns) {
+            return calibrating || mercury->hand_count() == 0 ||
+                   (mercury->hand_count() < 2 && capture_ns >= next_acquisition_ns);
+        };
 
         // The light, from the colour frames' brightness (their slot headers only).
         for (auto &[name, i] : color) {
@@ -981,7 +990,8 @@ int main(int argc, char **argv) {
         }
         // Ask fh-camd for the colour cameras' full rate while tracking or recording with them.
         const bool want_color = !color.empty() &&
-                                ((mercury ? mode == Cams::Color : mode != Cams::Mono) || rec || g_record);
+                                (((mercury && !calibrating) ? mode == Cams::Color : mode != Cams::Mono) ||
+                                 rec || g_record);
         if (!color.empty() && now0 - t_want > 1'000'000'000) {
             t_want = now0;
             if (want_color) {
@@ -1005,7 +1015,7 @@ int main(int argc, char **argv) {
                 }
         }
         const bool use_mono = mode != Cams::Color;
-        const bool use_color = (mercury && !rec && !g_record) ? mode == Cams::Color : mode != Cams::Mono;
+        const bool use_color = (mercury && !rec && !g_record && !calibrating) ? mode == Cams::Color : mode != Cams::Mono;
         const bool mono_driven = use_mono || rec || g_record || !track;
         std::map<std::string, Image> images;
         uint64_t tmin = UINT64_MAX, dq = 0;
@@ -1073,22 +1083,21 @@ int main(int argc, char **argv) {
             // the uppers' frames from the same moment: in step, theirs may be a few ms behind
             std::map<std::string, uint64_t> with;
             uint64_t set_first = t0, set_last = t1;
-            if (follow_in_step)
+            const bool need_follow = !mercury || needs_acquisition(t0) || mono_stereo == upper_stereo ||
+                                     checking || rec || g_record;
+            if (need_follow && follow_in_step)
                 for (const std::string &name : follow)
                     if (const auto stamp = follow_frame(index[name], set_first, set_last, last[name]); stamp.frame) {
                         set_first = std::min(set_first, stamp.capture);
                         set_last = std::max(set_last, stamp.capture);
                         with[name] = stamp.frame;
                     }
-            const bool need_follow = !mercury || mercury->hand_count() < 2 || mono_stereo == upper_stereo ||
-                                     checking || rec || g_record;
             if (need_follow && follow_in_step && with.size() < follow.size() && mono_ns() < lead_dq + 8'000'000) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
             }
             const bool full = with.size() == follow.size();
-            if (need_follow)
-                for (auto &[name, n] : with) latest[name] = n;
+            for (auto &[name, n] : with) latest[name] = n;
             std::vector<SetFrame> frames;
             const bool save_frames = rec || g_record;
             uint64_t tmax = 0;
@@ -1186,7 +1195,7 @@ int main(int argc, char **argv) {
         const auto acquire = [&] {
             acquired = tracker.step(images, int64_t(tmin));
             observations = tracker.views_now();
-            next_acquisition_ns = tmin + 200'000'000;
+            next_acquisition_ns = tmin + 250'000'000;
             ++acquisition_sets;
         };
         if (mercury) {
@@ -1195,8 +1204,9 @@ int main(int argc, char **argv) {
                 mercury->remove_pair(side_stereo);
                 sides_changed = false;
             }
-            const bool search = mercury->hand_count() == 0 ||
-                                (mercury->hand_count() < 2 && tmin >= next_acquisition_ns);
+            // Use the Frame's measured stereo landmarks for calibration. A pose
+            // synthesized by Mercury's hand model cannot independently measure bone lengths.
+            const bool search = needs_acquisition(tmin);
             if (search) acquire();
             if (mode != Cams::Color && have_sides) {
                 const auto present = [&](const Mercury::Pair &pair) {
@@ -1208,10 +1218,12 @@ int main(int argc, char **argv) {
                     });
                 };
                 const auto &other = mono_stereo == side_stereo ? upper_stereo : side_stereo;
-                if (present(other) && (!present(mono_stereo) ||
-                    (mercury->hand_count() == 0 && score(other) > score(mono_stereo))) &&
-                    mercury->add_pair(other, used)) {
+                const bool better = present(other) && (!present(mono_stereo) ||
+                    (mercury->hand_count() == 0 && score(other) > score(mono_stereo)));
+                pair_votes = better ? std::min(pair_votes + 1, 2) : 0;
+                if (pair_votes >= 2 && mercury->add_pair(other, used)) {
                     mono_stereo = other;
+                    pair_votes = 0;
                     std::printf("Mercury stereo pair: %s / %s\n", other[0].c_str(), other[1].c_str());
                 }
             }
@@ -1220,12 +1232,14 @@ int main(int argc, char **argv) {
                 hands = mercury->step(pair, images, int64_t(tmin),
                                   tracker.skeleton(), skeleton, used, flags ? &flag_views : nullptr,
                                   acquired, observations);
-            if (hands.empty()) {
+            if (mercury_fallback.prefer_legacy(int64_t(tmin), !hands.empty())) {
                 if (!search) acquire();
-                hands = std::move(acquired);
-                views = observations;
-                using_legacy = !hands.empty();
-                fallback_sets += using_legacy;
+                if (!acquired.empty()) {
+                    hands = std::move(acquired);
+                    views = observations;
+                    using_legacy = true;
+                    ++fallback_sets;
+                }
             }
         } else {
             hands = tracker.step(images, int64_t(tmin));
@@ -1262,7 +1276,8 @@ int main(int argc, char **argv) {
         // and so does a reader that asks for it (want-hz)
         const double interval = using_legacy ? tracker.interval() : mercury->interval();
         next_ns = tmin + uint64_t((std::min({interval,
-                                             pinch.engaged() || middle.engaged() || grip.engaged() ? 1 / 30.0 : 1.0,
+                                             calibrating || pinch.engaged() || middle.engaged() || grip.engaged()
+                                                 ? 1 / 30.0 : 1.0,
                                              want_hz > 0 ? 1 / want_hz : 1.0}) -
                                    0.005) * 1e9);
         if (publish) pub.write(hands, capture);

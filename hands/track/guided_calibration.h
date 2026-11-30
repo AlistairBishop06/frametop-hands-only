@@ -11,9 +11,10 @@ namespace hand_calibration {
 
 class Session {
 public:
-    explicit Session(skel::Skeleton &skeleton)
-        : skeleton_(skeleton), request_(Runtime() / "hand-calibration-request"),
-          status_(Runtime() / "hand-calibration-status"), profile_(Profile()) {
+    explicit Session(skel::Skeleton &skeleton, const std::filesystem::path &runtime = Runtime(),
+                     const std::filesystem::path &profile = Profile())
+        : skeleton_(skeleton), request_(runtime / "hand-calibration-request"),
+          status_(runtime / "hand-calibration-status"), profile_(profile) {
         std::ifstream in(profile_);
         std::string version, extra;
         skel::Calibration left, right;
@@ -73,7 +74,7 @@ public:
         }
         const std::string state = side_ < 0 ? result_ + " 0" :
             std::string(side_ == 0 ? "left " : "right ") +
-                std::to_string(int(samples_[side_].settled() * 20) * 5);
+                std::to_string(int(samples_[side_].progress() * 20) * 5);
         const auto message = std::to_string(token_) + " " + state + "\n";
         if (message != reported_ && Write(status_, message)) reported_ = message;
     }

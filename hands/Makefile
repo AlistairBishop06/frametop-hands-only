@@ -40,7 +40,7 @@ build/sides-test: tests/sides_test.cpp $(TRACK) $(HDR) $(NCNN)/lib/libncnn.a $(J
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/sides_test.cpp $(TRACK) $(LDLIBS)
 
-build/skeleton-test: tests/skeleton_test.cpp track/skeleton.cpp track/skeleton.h track/geom.h
+build/skeleton-test: tests/skeleton_test.cpp track/skeleton.cpp track/skeleton.h track/geom.h track/guided_calibration.h ../config/hand_calibration.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/skeleton_test.cpp track/skeleton.cpp
 
@@ -60,11 +60,15 @@ build/frame-pair-test: tests/frame_pair_test.cpp track/frame_pair.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tests/frame_pair_test.cpp
 
+build/mercury-stability-test: tests/mercury_stability_test.cpp track/mercury_stability.h track/geom.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ tests/mercury_stability_test.cpp
+
 build/xrcams-test: tests/xrcams_test.c camd/xrcams.c camd/xrcams.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ tests/xrcams_test.c
 
-check: build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test
+check: build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test
 	build/sides-test
 	build/skeleton-test
 	build/pinch-test
@@ -72,6 +76,7 @@ check: build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test 
 	build/shm-test
 	build/xrcams-test
 	build/frame-pair-test
+	build/mercury-stability-test
 
 # Each extractor already runs on one worker. Build serial kernels so every
 # layer avoids OpenMP dispatch. Keep OpenMP linking for NCNN= overrides.
@@ -99,6 +104,6 @@ build/jsoncpp/install/lib/libjsoncpp.a:
 	cmake --build build/jsoncpp/build --target install
 
 clean:
-	rm -f build/fh-camd build/fh-hands build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test
+	rm -f build/fh-camd build/fh-hands build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test
 
 .PHONY: all check clean
