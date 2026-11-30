@@ -6,6 +6,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 "$root/hands/models.sh" fetch
 make -C "$root/hands" check
 make -C "$root/hands" all
+bash "$root/hands/mercury/build.sh"
 bash "$root/renderer/build.sh"
 bash "$root/pointer/build.sh"
 bash "$root/dashboard/build.sh"

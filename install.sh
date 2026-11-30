@@ -120,6 +120,15 @@ else
     "$stage/licenses/jsoncpp-LICENSE"
 fi
 cp -a "$source_dir/hands/models" "$stage/hands/"
+if [[ -f $source_dir/hands/mercury/fetch-models.py ]]; then
+  [[ -f $source_dir/hands/build/mercury/libfh_mercury.so ]] || fail 'the Mercury tracker library is missing'
+  mkdir -p "$stage/hands/mercury"
+  cp -a "$source_dir/hands/build/mercury" "$stage/hands/build/"
+  cp "$source_dir/hands/mercury/fetch-models.py" "$stage/hands/mercury/"
+  if ! python3 "$stage/hands/mercury/fetch-models.py"; then
+    printf '%s\n' 'FrameHands will use legacy tracking. Rerun the installer to retry the Mercury model download.' >&2
+  fi
+fi
 cp -a "$source_dir/renderer/build/framehands-view" "$stage/renderer/build/"
 cp -a "$source_dir/dashboard/build/framehands-dashboard" "$stage/dashboard/build/"
 cp -a "$source_dir/dashboard/assets/InterVariable.ttf" "$source_dir/dashboard/assets/Inter-LICENSE.txt" "$stage/dashboard/assets/"

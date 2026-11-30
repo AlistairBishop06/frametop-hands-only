@@ -32,9 +32,9 @@ build/fh-camd: $(CAMD) camd/tp.h camd/xrcams.h camd/fhring.h ../config/ft_conf.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -static -o $@ $(CAMD) -lm
 
-build/fh-hands: track/main.cpp $(TRACK) $(HDR) $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
+build/fh-hands: track/main.cpp track/mercury.cpp mercury/engine.h $(TRACK) $(HDR) $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ track/main.cpp $(TRACK) $(LDLIBS)
+	$(CXX) $(CXXFLAGS) $(filter-out -static,$(LDFLAGS)) -o $@ track/main.cpp track/mercury.cpp $(TRACK) $(LDLIBS) -ldl
 
 build/sides-test: tests/sides_test.cpp $(TRACK) $(HDR) $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
 	@mkdir -p build
@@ -93,7 +93,7 @@ build/jsoncpp/install/lib/libjsoncpp.a:
 	echo "$(JSONCPP_SHA256)  build/jsoncpp/src.zip" | sha256sum -c --quiet
 	unzip -q build/jsoncpp/src.zip -d build/jsoncpp/src && rm build/jsoncpp/src.zip
 	cmake -S build/jsoncpp/src/jsoncpp-$(JSONCPP_COMMIT) -B build/jsoncpp/build -G Ninja -Wno-dev \
-	  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=$(CURDIR)/build/jsoncpp/install \
+	  -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$(CURDIR)/build/jsoncpp/install" \
 	  -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF -DBUILD_OBJECT_LIBS=OFF \
 	  -DJSONCPP_WITH_TESTS=OFF -DJSONCPP_WITH_POST_BUILD_UNITTEST=OFF
 	cmake --build build/jsoncpp/build --target install

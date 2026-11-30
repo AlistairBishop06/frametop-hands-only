@@ -1,0 +1,40 @@
+#pragma once
+
+#include "../mercury/engine.h"
+#include "tracker.h"
+
+#include <array>
+#include <filesystem>
+
+class Mercury {
+public:
+    using Pair = std::array<std::string, 2>;
+
+    Mercury() = default;
+    Mercury(const Mercury &) = delete;
+    Mercury &operator=(const Mercury &) = delete;
+    ~Mercury();
+
+    bool open(const std::filesystem::path &library, const std::filesystem::path &models, std::string &error);
+    bool add_pair(const Pair &pair, const std::map<std::string, Camera> &cameras);
+    void reset() { hands_ = {}; last_pair_ = nullptr; }
+    std::vector<const Hand *> step(const Pair &pair, const std::map<std::string, Image> &images,
+                                  int64_t time, skel::Skeleton &skeleton, bool fit,
+                                  const std::map<std::string, Camera> &cameras, std::vector<Seen> *flag_views);
+    double interval() const { return interval_; }
+    size_t views() const { return views_; }
+    Stats stats;
+
+private:
+    void *library_ = nullptr;
+    decltype(&fh_mercury_create) create_ = nullptr;
+    decltype(&fh_mercury_destroy) destroy_ = nullptr;
+    decltype(&fh_mercury_process) process_ = nullptr;
+    std::filesystem::path models_;
+    std::map<Pair, void *> engines_;
+    const Pair *last_pair_ = nullptr;
+    std::array<Hand, 2> hands_{};
+    int next_id_ = 1;
+    size_t views_ = 0;
+    double interval_ = 0.2;
+};

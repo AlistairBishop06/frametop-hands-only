@@ -8,6 +8,9 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/hands/build" "$tmp/hands/camd" "$tmp/hands/models" "$tmp/renderer/build" "$tmp/renderer/assets" "$tmp/pointer/build" "$tmp/pointer/driver/fh_pointer/bin/linuxarm64" "$tmp/config" "$tmp/services" "$tmp/licenses" "$tmp/dashboard/build" "$tmp/dashboard/assets" "$tmp/scripts"
 cp "$root/hands/build/fh-camd" "$root/hands/build/fh-hands" "$tmp/hands/build/"
+cp -a "$root/hands/build/mercury" "$tmp/hands/build/"
+mkdir -p "$tmp/hands/mercury"
+cp "$root/hands/mercury/fetch-models.py" "$tmp/hands/mercury/"
 cp "$root/hands/camd/LICENSE.FrameEyeCameraFeed" "$tmp/hands/camd/"
 cp "$root/hands/build/jsoncpp/src/jsoncpp-89e2973c754a9c02a49974d839779b151e95afd6/LICENSE" "$tmp/licenses/jsoncpp-LICENSE"
 cp -a "$root/hands/models/ncnn" "$root/hands/models/student" "$tmp/hands/models/"
@@ -34,7 +37,8 @@ tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
     -C "$tmp" -czf "$out/framehands-aarch64.tar.gz" .
 tar -tzf "$out/framehands-aarch64.tar.gz" > "$tmp/manifest"
 for required in install.sh framehands .framehands-source-commit .framehands-release-tag scripts/framehands-updater.py hands/build/fh-camd hands/build/fh-hands \
-    hands/models/student/hand.ncnn.bin hands/models/ncnn/hand.ncnn.bin \
+    hands/models/student/hand.ncnn.bin hands/models/ncnn/hand.ncnn.bin hands/mercury/fetch-models.py \
+    hands/build/mercury/libfh_mercury.so hands/build/mercury/licenses/Monado/BSL-1.0.txt \
     renderer/build/framehands-view dashboard/build/framehands-dashboard dashboard/assets/InterVariable.ttf dashboard/assets/Inter-LICENSE.txt dashboard/assets/hand-model-previews.rgb \
     pointer/build/fh-input pointer/build/driver_fh_pointer.so pointer/actions/eye-gaze.json pointer/actions/bindings-frame-hmd.json \
     renderer/assets/hands/valve/left.rgba renderer/assets/hands/valve/right.rgba \

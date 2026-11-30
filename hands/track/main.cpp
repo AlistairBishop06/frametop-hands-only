@@ -60,6 +60,7 @@
 #include "frame_pair.h"
 #include "guided_calibration.h"
 #include "io.h"
+#include "mercury.h"
 #include "pinch.h"
 #include "record.h"
 #include "sides.h"
@@ -253,7 +254,7 @@ int main(int argc, char **argv) {
     // The models: HANDS_MODELS or --models, else the fine-tuned ones hands/models.sh fetched
     // (models/student, chosen below once --int8 is known: they have no 8-bit files), else the stock ones.
     const std::string model_root = std::string(argv[0]).substr(0, std::string(argv[0]).rfind('/') + 1) + "../models/";
-    std::string models;
+    std::string models, backend = setting("HANDS_BACKEND");
     std::string record, ring_path = "/run/user/" + std::to_string(getuid()) + "/" FH_RING_NAME;
     // SteamOS starts user processes on CPUs 0-4 and keeps 5-7 (two A720s and the X4) for
     // SteamVR's compositor, whose threads there run at real-time priority, so they always
@@ -320,6 +321,7 @@ int main(int argc, char **argv) {
         else if (a == "--threads" && more) threads = std::max(1, std::atoi(argv[++i]));
         else if (a == "--status" && more) status = std::atof(argv[++i]);
         else if (a == "--models" && more) models = argv[++i];
+        else if (a == "--backend" && more) backend = argv[++i];
         else if (a == "--nice" && more) niceness = std::atoi(argv[++i]);
         else if (a == "--int8") int8 = true;
         else if (a == "--no-publish") publish = false;
@@ -362,6 +364,7 @@ int main(int argc, char **argv) {
         }
         else {
             std::printf("usage: %s [--seconds N] [--threads N] [--int8] [--status S] [--models DIR] [--nice N] [--no-publish]\n"
+                        "          [--backend mercury|legacy] (Mercury by default)\n"
                         "          [--no-gestures] (hands for the cutouts only: no pinches or grips)\n"
                         "          [--record DIR] [--record-for S] [--record-hz N] [--record-only] [--cpus 5,6,7]\n"
                         "          [--sides auto|0|1] (auto: tell from the hands which side camera is which; 1: exchange them,\n"
@@ -464,6 +467,9 @@ int main(int argc, char **argv) {
     auto has_models = [](const std::string &dir) {
         return access((dir + "/hand.ncnn.param").c_str(), R_OK) == 0 && access((dir + "/palm.ncnn.param").c_str(), R_OK) == 0;
     };
+    if (backend.empty()) backend = "mercury";
+    if (backend != "mercury" && backend != "legacy")
+        return std::fprintf(stderr, "HANDS_BACKEND must be mercury or legacy\n"), 1;
     if (models.empty()) {
         const std::string pick = setting("HANDS_MODEL");
         const bool name_ok = !pick.empty() && pick.size() <= 64 && std::isalnum((unsigned char)pick[0]) &&
@@ -555,6 +561,7 @@ int main(int argc, char **argv) {
     if (!track && sides_mode == "auto" && have_sides)
         std::printf("side cameras: as fh-camd names them (--record-only can't tell; the recording's sides.json says so)\n");
     // The colour pair, calibrated (see the top), unless only the mono cameras are wanted.
+    Mercury::Pair color_stereo{};
     if (color.size() == 2 && (automatic || fixed != Cams::Mono)) {
         const std::string left = color.count(color_left) ? color_left : color.begin()->first;
         const std::string right = color.begin()->first == left ? std::next(color.begin())->first : color.begin()->first;
@@ -562,6 +569,7 @@ int main(int argc, char **argv) {
         std::map<std::string, Camera> cc;
         std::string e;
         if (load_color_calibration(cc, left, right, color_crop == "subtract", scale, e)) {
+            color_stereo = {left, right};
             for (auto &[name, cam] : cc) used[name] = cam;
             std::printf("colour cameras: %s is passthrough_left, crop %s, 1/%d size\n", left.c_str(), color_crop.c_str(), scale);
         } else {
@@ -580,8 +588,7 @@ int main(int argc, char **argv) {
     std::printf("cameras (by %s):", named_by);
     for (auto &[name, i] : index) std::printf(" %s=video%d", name.c_str(), ring.camera(i).node);
     for (auto &[name, i] : color) std::printf(" %s", name.c_str());
-    std::printf("  tracking with %s%s  models: %s%s, %d threads on CPUs", cams_name(mode),
-                switching ? " (auto: by the light)" : "", models.c_str(), int8 ? " (int8)" : "", threads);
+    std::printf("  cameras: %s%s, CPUs", cams_name(mode), switching ? " (auto: by the light)" : "");
     for (int c : cpus) std::printf(" %d", c);
     std::printf("\n");
 
@@ -598,6 +605,28 @@ int main(int argc, char **argv) {
     tracker.set_pair_sides(pair_sides);
     tracker.set_hold(reacquire > 0 ? hold : 0.3);
     tracker.set_skeleton(skeleton);
+    const Mercury::Pair mono_stereo = have_sides ? Mercury::Pair{"slam_left", "slam_right"}
+                                                : Mercury::Pair{"upper_left", "upper_right"};
+    std::optional<Mercury> mercury;
+    if (track && backend == "mercury") {
+        const char *home = std::getenv("HOME");
+        const auto folder = home ? std::filesystem::path(home) / ".cache/framehands/models/mercury"
+                                 : std::filesystem::path{};
+        mercury.emplace();
+        if (!mercury->open(model_root + "../build/mercury/libfh_mercury.so", folder, err)) {
+            std::fprintf(stderr, "Mercury unavailable: %s. Using the legacy tracker.\n", err.c_str());
+            mercury.reset();
+        } else {
+            const auto &initial = mode == Cams::Color ? color_stereo : mono_stereo;
+            if (!mercury->add_pair(initial, used)) {
+                std::fprintf(stderr, "Mercury needs a calibrated stereo camera pair. Using the legacy tracker.\n");
+                mercury.reset();
+            }
+        }
+    }
+    if (mercury) std::printf("tracking backend: Monado Mercury (CPU)\n");
+    else if (track) std::printf("tracking backend: legacy ncnn, %s%s, %d threads\n",
+                                models.c_str(), int8 ? " (int8)" : "", threads);
     std::optional<hand_calibration::Session> handCalibration;
     if (publish && skeleton) handCalibration.emplace(tracker.skeleton());
     std::map<std::string, std::vector<uint8_t>> pixels;
@@ -800,6 +829,14 @@ int main(int argc, char **argv) {
     };
     auto switch_to = [&](Cams to, const char *why) {
         if (to == mode) return;
+        if (mercury) {
+            const auto &pair = to == Cams::Color ? color_stereo : mono_stereo;
+            if (!mercury->add_pair(pair, used)) {
+                std::fprintf(stderr, "Mercury: keeping the current cameras (no calibrated %s stereo pair)\n",
+                             cams_name(to));
+                return;
+            }
+        }
         for (auto &[name, cam] : used) {
             const bool is_color = color.count(name) > 0;
             const bool keep = to == Cams::All || (to == Cams::Color) == is_color;
@@ -899,6 +936,7 @@ int main(int argc, char **argv) {
                                                    : "parked: no tracking until run_dir/park goes (models stay loaded)");
                 std::fflush(stdout);
                 if (parked) {
+                    if (mercury) mercury->reset();
                     // the hands are gone for every reader, and a gesture down ends, as lost
                     pub.write({}, mono_ns());
                     if (gestures_on) {
@@ -937,7 +975,8 @@ int main(int argc, char **argv) {
             switch_to(light.bright ? bright_cams : Cams::Mono, why);
         }
         // Ask fh-camd for the colour cameras' full rate while tracking or recording with them.
-        const bool want_color = !color.empty() && (mode != Cams::Mono || rec || g_record);
+        const bool want_color = !color.empty() &&
+                                ((mercury ? mode == Cams::Color : mode != Cams::Mono) || rec || g_record);
         if (!color.empty() && now0 - t_want > 1'000'000'000) {
             t_want = now0;
             if (want_color) {
@@ -960,7 +999,8 @@ int main(int argc, char **argv) {
                     std::fclose(f);
                 }
         }
-        const bool use_mono = mode != Cams::Color, use_color = mode != Cams::Mono;
+        const bool use_mono = mode != Cams::Color;
+        const bool use_color = (mercury && !rec && !g_record) ? mode == Cams::Color : mode != Cams::Mono;
         const bool mono_driven = use_mono || rec || g_record || !track;
         std::map<std::string, Image> images;
         uint64_t tmin = UINT64_MAX, dq = 0;
@@ -1035,12 +1075,14 @@ int main(int argc, char **argv) {
                         set_last = std::max(set_last, stamp.capture);
                         with[name] = stamp.frame;
                     }
-            if (follow_in_step && with.size() < follow.size() && mono_ns() < lead_dq + 8'000'000) {
+            const bool need_follow = !mercury || checking || rec || g_record;
+            if (need_follow && follow_in_step && with.size() < follow.size() && mono_ns() < lead_dq + 8'000'000) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
             }
             const bool full = with.size() == follow.size();
-            for (auto &[name, n] : with) latest[name] = n;
+            if (need_follow)
+                for (auto &[name, n] : with) latest[name] = n;
             std::vector<SetFrame> frames;
             const bool save_frames = rec || g_record;
             uint64_t tmax = 0;
@@ -1132,9 +1174,13 @@ int main(int argc, char **argv) {
             }
         }
 
-        const auto hands = tracker.step(images, int64_t(tmin));
+        std::vector<Seen> flag_views;
+        const auto hands = mercury
+            ? mercury->step(mode == Cams::Color ? color_stereo : mono_stereo, images, int64_t(tmin),
+                            tracker.skeleton(), skeleton, used, flags ? &flag_views : nullptr)
+            : tracker.step(images, int64_t(tmin));
         const uint64_t capture = uint64_t(int64_t(tmin) - raw_off);   // CLOCK_MONOTONIC
-        const std::vector<Seen> views = tracker.views_now();
+        const std::vector<Seen> views = mercury ? std::vector<Seen>{} : tracker.views_now();
         std::vector<Seen> side_views;   // the tracker's views, plus the side check's own looks
         if (checking) {
             side_views = views;
@@ -1163,7 +1209,8 @@ int main(int argc, char **argv) {
         }
         // a gesture down or closing gets the full rate, even while the palm holds still
         // and so does a reader that asks for it (want-hz)
-        next_ns = tmin + uint64_t((std::min({tracker.interval(),
+        const double interval = mercury ? mercury->interval() : tracker.interval();
+        next_ns = tmin + uint64_t((std::min({interval,
                                              pinch.engaged() || middle.engaged() || grip.engaged() ? 1 / 30.0 : 1.0,
                                              want_hz > 0 ? 1 / want_hz : 1.0}) -
                                    0.005) * 1e9);
@@ -1171,7 +1218,7 @@ int main(int argc, char **argv) {
         if (publish && gestures_on) gestures.write(pinch, grip, capture, &middle);
         if (status > 0 && dq) latency.push_back((mono_ns() - dq) / 1e6);
         if (flags)
-            flags->add(int64_t(tmin), int64_t(capture), -1, images, views,
+            flags->add(int64_t(tmin), int64_t(capture), -1, images, mercury ? flag_views : views,
                        output_json(hands, gestures_on ? &pinch : nullptr, gestures_on ? &middle : nullptr, gestures_on ? &grip : nullptr));
         for (const Pinch::Event &e : grip.events)
             std::printf("grip  %s %-5s curl %.2f at %+.3f %+.3f %+.3f\n", e.side ? "right" : "left ", e.what, e.distance,
@@ -1193,19 +1240,22 @@ int main(int argc, char **argv) {
         const uint64_t now = mono_ns();
         if (status > 0 && (now - t_status) / 1e9 >= status) {
             const double dt = (now - t_status) / 1e9, cpu1 = cpu_seconds();
-            const Stats &s = tracker.stats;
+            Stats &s = mercury ? mercury->stats : tracker.stats;
             std::sort(latency.begin(), latency.end());
-            std::printf("%5.1fs %4.1f sets/s  hands %.2f views %zu  palm %3d calls %4.1f ms/batch  hand %3d calls %4.1f ms/batch  "
+            std::printf("%5.1fs %4.1f sets/s  hands %.2f views %zu  "
                         "step %4.1f ms  dequeue-to-publish p50/p95 %4.1f/%4.1f ms  resid %.1f mm  fit %.0f us  CPU %3.0f%%\n",
-                        (now - start) / 1e9, s.sets / dt, s.sets ? hands_sum / s.sets : 0, tracker.views(), s.palm_calls,
-                        s.palm_batches ? s.palm_ms / s.palm_batches : 0, s.hand_calls,
-                        s.hand_batches ? s.hand_ms / s.hand_batches : 0, s.sets ? s.step_ms / s.sets : 0,
+                        (now - start) / 1e9, s.sets / dt, s.sets ? hands_sum / s.sets : 0,
+                        mercury ? mercury->views() : tracker.views(), s.sets ? s.step_ms / s.sets : 0,
                         latency.empty() ? 0 : latency[latency.size() / 2],
                         latency.empty() ? 0 : latency[(latency.size() * 95 + 99) / 100 - 1],
                         resid_n ? resid_sum / resid_n : 0,
                         tracker.skeleton().fits ? tracker.skeleton().us_total / tracker.skeleton().fits : 0.0,
                         100 * (cpu1 - cpu0) / dt);
             tracker.skeleton().fits = 0, tracker.skeleton().us_total = 0;
+            if (!mercury)
+                std::printf("        palm %3d calls %4.1f ms/batch  hand %3d calls %4.1f ms/batch\n",
+                            s.palm_calls, s.palm_batches ? s.palm_ms / s.palm_batches : 0, s.hand_calls,
+                            s.hand_batches ? s.hand_ms / s.hand_batches : 0);
             if (!color.empty())
                 std::printf("        cameras %s%s: colour frames at %.1f (bright at %.0f, dim under %.0f), ambient IR %.1f, "
                             "%d steps with colour, colour placed %.1f ms after capture\n",
@@ -1249,7 +1299,7 @@ int main(int argc, char **argv) {
                             h->right() ? "right" : "left", h->nviews, h->pts[0][0], h->pts[0][1], h->pts[0][2], h->scale,
                             h->speed);
             std::fflush(stdout);
-            tracker.stats = Stats{};
+            s = Stats{};
             t_status = now, cpu0 = cpu1;
             latency.clear(), hands_sum = 0, resid_sum = 0, resid_n = 0, left_sets = right_sets = both_sets = 0;
             color_steps = 0;

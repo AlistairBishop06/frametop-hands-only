@@ -375,8 +375,19 @@ def doctor():
         for needed in ("cap_sys_ptrace", "cap_perfmon", "cap_dac_read_search"):
             if needed not in cap:
                 issues.append(f"camera broker lacks {needed}")
+    runtime_libraries = [ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"]
+    if config().get("HANDS_BACKEND", "mercury") == "mercury":
+        mercury = ROOT / "hands/build/mercury/libfh_mercury.so"
+        verifier = ROOT / "hands/mercury/fetch-models.py"
+        if not mercury.is_file():
+            issues.append("Mercury library missing. Install a release with Mercury support.")
+        else:
+            runtime_libraries.append(mercury)
+        if verifier.is_file() and subprocess.run((sys.executable, str(verifier), "--check"),
+                                                 capture_output=True).returncode != 0:
+            issues.append("Mercury model files are missing or damaged. Rerun the FrameHands installer.")
     if shutil.which("ldd"):
-        for path in (ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"):
+        for path in runtime_libraries:
             if path.exists():
                 deps = subprocess.run(("ldd", str(path)), capture_output=True, text=True)
                 if "not found" in deps.stdout:
