@@ -27,7 +27,7 @@ bool Mercury::open(const std::filesystem::path &library, const std::filesystem::
     }
     create_ = reinterpret_cast<decltype(create_)>(dlsym(library_, "fh_mercury_create"));
     destroy_ = reinterpret_cast<decltype(destroy_)>(dlsym(library_, "fh_mercury_destroy"));
-    process_ = reinterpret_cast<decltype(process_)>(dlsym(library_, "fh_mercury_process"));
+    process_ = reinterpret_cast<decltype(process_)>(dlsym(library_, "fh_mercury_track"));
     if (create_ && destroy_ && process_) return true;
     error = "Mercury library is missing a required entry point";
     return false;
@@ -59,12 +59,21 @@ bool Mercury::add_pair(const Pair &pair, const std::map<std::string, Camera> &ca
     return true;
 }
 
+void Mercury::remove_pair(const Pair &pair) {
+    const auto it = engines_.find(pair);
+    if (it == engines_.end()) return;
+    if (last_pair_ == &it->first) reset();
+    destroy_(it->second);
+    engines_.erase(it);
+}
+
 std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::string, Image> &images,
                                         int64_t time, skel::Skeleton &skeleton, bool fit,
-                                        const std::map<std::string, Camera> &cameras, std::vector<Seen> *flag_views) {
+                                        const std::map<std::string, Camera> &cameras, std::vector<Seen> *flag_views,
+                                        const std::vector<const Hand *> &acquired, const std::vector<Seen> &observations) {
     const auto start = std::chrono::steady_clock::now();
     ++stats.sets;
-    views_ = 0;
+    views_ = hand_count_ = 0;
     interval_ = 0.2;
     const auto engine = engines_.find(pair);
     if (engine == engines_.end()) return {};
@@ -78,8 +87,34 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
     }
     const auto &a = left->second, &b = right->second;
     const MercuryFrame frames[]{{a.data, a.width, a.height, a.stride}, {b.data, b.width, b.height, b.stride}};
+    MercurySeed seeds[2][2]{};
+    double confidence[2][2]{};
+    for (const Seen &view : observations) {
+        const int camera = view.cam == pair[0] ? 0 : view.cam == pair[1] ? 1 : -1;
+        if (camera < 0) continue;
+        const auto hand = std::find_if(acquired.begin(), acquired.end(), [&](const Hand *h) { return h->id == view.hand; });
+        if (hand == acquired.end()) continue;
+        const int side = (*hand)->right();
+        if (view.lm.presence <= confidence[camera][side]) continue;
+        double lo[2] = {view.lm.pts[0][0], view.lm.pts[0][1]};
+        double hi[2] = {lo[0], lo[1]};
+        for (const auto &point : view.lm.pts) {
+            for (int axis = 0; axis < 2; ++axis) {
+                lo[axis] = std::min(lo[axis], point[axis]);
+                hi[axis] = std::max(hi[axis], point[axis]);
+            }
+        }
+        const double x = (lo[0] + hi[0]) * 0.5, y = (lo[1] + hi[1]) * 0.5;
+        const double size = std::max(hi[0] - lo[0], hi[1] - lo[1]);
+        const auto &frame = frames[camera];
+        if (x >= 0 && x < frame.width && y >= 0 && y < frame.height &&
+            size > 0 && size <= std::max(frame.width, frame.height)) {
+            seeds[camera][side] = {float(x), float(y), float(size)};
+            confidence[camera][side] = view.lm.presence;
+        }
+    }
     MercuryPose poses[2]{};
-    if (!process_(engine->second, frames, time, poses)) return {};
+    if (!process_(engine->second, frames, time, seeds, poses)) return {};
     std::vector<const Hand *> active;
     active.reserve(2);
     for (int i = 0; i < 2; ++i) {
@@ -140,6 +175,7 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         active.push_back(&hand);
         interval_ = std::min(interval_, hand.speed > 0.15 ? 1.0 / 30 : 1.0 / 15);
     }
+    hand_count_ = active.size();
     stats.step_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     return active;
 }

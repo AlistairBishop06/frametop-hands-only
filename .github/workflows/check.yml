@@ -29,11 +29,7 @@ jobs:
           OPENVR_LIB: ${{ github.workspace }}/build/openvr
         run: |
           python3 -m unittest discover -s tests -v
-          for script in install.sh uninstall.sh renderer/build.sh pointer/build.sh scripts/build.sh scripts/package.sh hands/models.sh hands/mercury/build.sh; do bash -n "$script"; done
+          for script in install.sh uninstall.sh renderer/build.sh pointer/build.sh scripts/build.sh scripts/package.sh hands/models.sh hands/mercury/build.sh hands/mercury/test.sh; do bash -n "$script"; done
           bash scripts/build.sh
       - name: Exercise Mercury with the pinned models
-        run: |
-          python3 hands/mercury/fetch-models.py hands/build/mercury-test-models
-          cmake --build hands/build/mercury-deps/engine --target mercury-smoke
-          LD_LIBRARY_PATH="$PWD/hands/build/mercury" \
-            hands/build/mercury-deps/engine/mercury-smoke hands/build/mercury-test-models
+        run: bash hands/mercury/test.sh

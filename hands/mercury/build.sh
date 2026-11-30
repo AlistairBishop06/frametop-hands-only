@@ -28,6 +28,19 @@ case "$(uname -m)" in
     *) echo 'Mercury supports ARM64 and x86-64 Linux builds' >&2; exit 1 ;;
 esac
 [[ -d "$work/monado-v25.0.0" ]] || tar -xf "$work/monado.tar.xz" -C "$work"
+monado="$work/monado-v25.0.0"
+# Apply the adaptation to pristine files so incremental builds can update the patch.
+patched="$work/mercury-patch"
+sources=(src/xrt/tracking/hand/mercury/hg_sync.cpp src/xrt/tracking/hand/mercury/hg_sync.hpp)
+mkdir -p "$patched"
+tar -xf "$work/monado.tar.xz" -C "$patched" "${sources[@]/#/monado-v25.0.0/}"
+patched="$patched/monado-v25.0.0"
+patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/steam-frame-acquisition.patch"
+for source in "${sources[@]}"; do
+    if ! cmp -s "$patched/$source" "$monado/$source"; then
+        cp "$patched/$source" "$monado/$source"
+    fi
+done
 [[ -d "$work/opencv-4.10.0" ]] || tar -xf "$work/opencv.tar.gz" -C "$work"
 ort="$work/onnxruntime"
 mkdir -p "$ort"
@@ -47,7 +60,7 @@ cmake -S "$work/opencv-4.10.0" -B "$work/opencv-build" -G Ninja \
 cmake --build "$work/opencv-build" --target install --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
 
 cmake -S "$here" -B "$work/engine" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DMONADO_SOURCE="$work/monado-v25.0.0" -DOpenCV_DIR="$cv/lib/cmake/opencv4" \
+    -DMONADO_SOURCE="$monado" -DOpenCV_DIR="$cv/lib/cmake/opencv4" \
     -DONNXRuntime_LIBRARY="$ort/runtimes/linux-$ort_arch/native/libonnxruntime.so" \
     -DONNXRuntime_INCLUDE_DIR="$ort/build/native/include"
 cmake --build "$work/engine" --target fh_mercury --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"

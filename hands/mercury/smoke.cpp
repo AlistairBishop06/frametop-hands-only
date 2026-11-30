@@ -1,11 +1,12 @@
 #include "engine.h"
 
 #include <cstdio>
+#include <fstream>
 #include <vector>
 
 int main(int argc, char **argv) {
-    if (argc != 2) {
-        std::fprintf(stderr, "Usage: mercury-smoke MODEL_DIRECTORY\n");
+    if (argc != 2 && argc != 3) {
+        std::fprintf(stderr, "Usage: mercury-smoke MODEL_DIRECTORY [320x240_GRAYSCALE_FRAME]\n");
         return 2;
     }
     const MercuryCamera cameras[] = {
@@ -19,12 +20,31 @@ int main(int argc, char **argv) {
     const MercuryFrame valid[]{frame, frame};
     const MercuryFrame mismatched[]{frame, {pixels.data(), 320, 200, 320}};
     MercuryPose poses[2]{};
-    const bool rejected = !fh_mercury_process(tracker, mismatched, 1'000'000'000, poses);
-    const bool processed = fh_mercury_process(tracker, valid, 1'033'333'333, poses);
+    const bool rejected = !fh_mercury_track(tracker, mismatched, 1'000'000'000, nullptr, poses);
+    const bool processed = fh_mercury_track(tracker, valid, 1'033'333'333, nullptr, poses);
+    bool ok = rejected && processed && !poses[0].views && !poses[1].views;
+    if (ok && argc == 3) {
+        std::vector<uint8_t> hand(pixels.size());
+        std::ifstream file(argv[2], std::ios::binary);
+        if (!file.read(reinterpret_cast<char *>(hand.data()), hand.size()) || file.peek() != EOF) {
+            std::fprintf(stderr, "Expected exactly 320x240 bytes of grayscale image data\n");
+            ok = false;
+        } else {
+            // Replay a hand visible exclusively to the left camera.
+            const MercuryFrame one_visible[]{{hand.data(), 320, 240, 320}, frame};
+            bool acquired = false;
+            for (int i = 0; ok && i < 12; ++i) {
+                ok = fh_mercury_track(tracker, one_visible, 1'066'666'666 + i * 33'333'333, nullptr, poses);
+                acquired = acquired || poses[0].views == 1 || poses[1].views == 1;
+            }
+            ok = ok && acquired;
+        }
+    }
     fh_mercury_destroy(tracker);
-    if (!rejected || !processed || poses[0].views || poses[1].views) {
+    if (!ok) {
         std::fprintf(stderr, "Mercury stereo smoke test failed\n");
         return 1;
     }
     std::puts("Mercury loaded both models, rejected a mismatched pair and processed a blank stereo frame.");
+    if (argc == 3) std::puts("Mercury also acquired a hand visible to just one of the cameras.");
 }

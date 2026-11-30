@@ -605,8 +605,9 @@ int main(int argc, char **argv) {
     tracker.set_pair_sides(pair_sides);
     tracker.set_hold(reacquire > 0 ? hold : 0.3);
     tracker.set_skeleton(skeleton);
-    const Mercury::Pair mono_stereo = have_sides ? Mercury::Pair{"slam_left", "slam_right"}
-                                                : Mercury::Pair{"upper_left", "upper_right"};
+    const Mercury::Pair side_stereo{"slam_left", "slam_right"};
+    const Mercury::Pair upper_stereo{"upper_left", "upper_right"};
+    Mercury::Pair mono_stereo = have_sides ? side_stereo : upper_stereo;
     std::optional<Mercury> mercury;
     if (track && backend == "mercury") {
         const char *home = std::getenv("HOME");
@@ -629,6 +630,9 @@ int main(int argc, char **argv) {
                                 models.c_str(), int8 ? " (int8)" : "", threads);
     std::optional<hand_calibration::Session> handCalibration;
     if (publish && skeleton) handCalibration.emplace(tracker.skeleton());
+    uint64_t next_acquisition_ns = 0;
+    int acquisition_sets = 0, fallback_sets = 0;
+    bool sides_changed = false;
     std::map<std::string, std::vector<uint8_t>> pixels;
     // A mono set is the side pair's newer frames (all the mono cameras' without both sides) with
     // the upper pair's from the same moment. XRService keeps the uppers in step with the sides,
@@ -778,6 +782,7 @@ int main(int argc, char **argv) {
                 exchange_sides();
                 names_swapped = !names_swapped;
                 tracker.exchange("slam_left", "slam_right");
+                sides_changed = true;
                 if (rec) rec_names.push_back({rec->added(), names_swapped});
             }
             const bool reversed = side_round > 0;
@@ -1075,7 +1080,8 @@ int main(int argc, char **argv) {
                         set_last = std::max(set_last, stamp.capture);
                         with[name] = stamp.frame;
                     }
-            const bool need_follow = !mercury || checking || rec || g_record;
+            const bool need_follow = !mercury || mercury->hand_count() < 2 || mono_stereo == upper_stereo ||
+                                     checking || rec || g_record;
             if (need_follow && follow_in_step && with.size() < follow.size() && mono_ns() < lead_dq + 8'000'000) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
@@ -1174,17 +1180,62 @@ int main(int argc, char **argv) {
             }
         }
 
-        std::vector<Seen> flag_views;
-        const auto hands = mercury
-            ? mercury->step(mode == Cams::Color ? color_stereo : mono_stereo, images, int64_t(tmin),
-                            tracker.skeleton(), skeleton, used, flags ? &flag_views : nullptr)
-            : tracker.step(images, int64_t(tmin));
+        std::vector<const Hand *> hands, acquired;
+        std::vector<Seen> views, observations, flag_views;
+        bool using_legacy = !mercury;
+        const auto acquire = [&] {
+            acquired = tracker.step(images, int64_t(tmin));
+            observations = tracker.views_now();
+            next_acquisition_ns = tmin + 200'000'000;
+            ++acquisition_sets;
+        };
+        if (mercury) {
+            if (sides_changed) {
+                // Do not reuse regions or velocities learned with the two images exchanged.
+                mercury->remove_pair(side_stereo);
+                sides_changed = false;
+            }
+            const bool search = mercury->hand_count() == 0 ||
+                                (mercury->hand_count() < 2 && tmin >= next_acquisition_ns);
+            if (search) acquire();
+            if (mode != Cams::Color && have_sides) {
+                const auto present = [&](const Mercury::Pair &pair) {
+                    return images.count(pair[0]) && images.count(pair[1]);
+                };
+                const auto score = [&](const Mercury::Pair &pair) {
+                    return std::count_if(observations.begin(), observations.end(), [&](const Seen &view) {
+                        return view.cam == pair[0] || view.cam == pair[1];
+                    });
+                };
+                const auto &other = mono_stereo == side_stereo ? upper_stereo : side_stereo;
+                if (present(other) && (!present(mono_stereo) ||
+                    (mercury->hand_count() == 0 && score(other) > score(mono_stereo))) &&
+                    mercury->add_pair(other, used)) {
+                    mono_stereo = other;
+                    std::printf("Mercury stereo pair: %s / %s\n", other[0].c_str(), other[1].c_str());
+                }
+            }
+            const auto &pair = mode == Cams::Color ? color_stereo : mono_stereo;
+            if (mercury->add_pair(pair, used))
+                hands = mercury->step(pair, images, int64_t(tmin),
+                                  tracker.skeleton(), skeleton, used, flags ? &flag_views : nullptr,
+                                  acquired, observations);
+            if (hands.empty()) {
+                if (!search) acquire();
+                hands = std::move(acquired);
+                views = observations;
+                using_legacy = !hands.empty();
+                fallback_sets += using_legacy;
+            }
+        } else {
+            hands = tracker.step(images, int64_t(tmin));
+            views = tracker.views_now();
+        }
         const uint64_t capture = uint64_t(int64_t(tmin) - raw_off);   // CLOCK_MONOTONIC
-        const std::vector<Seen> views = mercury ? std::vector<Seen>{} : tracker.views_now();
         std::vector<Seen> side_views;   // the tracker's views, plus the side check's own looks
         if (checking) {
-            side_views = views;
-            for (Seen &v : side_check.probe(nets, pool, images, views, int64_t(tmin))) side_views.push_back(v);
+            side_views = mercury ? observations : views;
+            for (Seen &v : side_check.probe(nets, pool, images, side_views, int64_t(tmin))) side_views.push_back(v);
         }
         if (checking && side_check.add(side_views, int64_t(tmin)) > 0) {
             const SideCheck::Verdict v = side_check.verdict();
@@ -1209,7 +1260,7 @@ int main(int argc, char **argv) {
         }
         // a gesture down or closing gets the full rate, even while the palm holds still
         // and so does a reader that asks for it (want-hz)
-        const double interval = mercury ? mercury->interval() : tracker.interval();
+        const double interval = using_legacy ? tracker.interval() : mercury->interval();
         next_ns = tmin + uint64_t((std::min({interval,
                                              pinch.engaged() || middle.engaged() || grip.engaged() ? 1 / 30.0 : 1.0,
                                              want_hz > 0 ? 1 / want_hz : 1.0}) -
@@ -1218,7 +1269,7 @@ int main(int argc, char **argv) {
         if (publish && gestures_on) gestures.write(pinch, grip, capture, &middle);
         if (status > 0 && dq) latency.push_back((mono_ns() - dq) / 1e6);
         if (flags)
-            flags->add(int64_t(tmin), int64_t(capture), -1, images, mercury ? flag_views : views,
+            flags->add(int64_t(tmin), int64_t(capture), -1, images, using_legacy ? views : flag_views,
                        output_json(hands, gestures_on ? &pinch : nullptr, gestures_on ? &middle : nullptr, gestures_on ? &grip : nullptr));
         for (const Pinch::Event &e : grip.events)
             std::printf("grip  %s %-5s curl %.2f at %+.3f %+.3f %+.3f\n", e.side ? "right" : "left ", e.what, e.distance,
@@ -1252,7 +1303,10 @@ int main(int argc, char **argv) {
                         tracker.skeleton().fits ? tracker.skeleton().us_total / tracker.skeleton().fits : 0.0,
                         100 * (cpu1 - cpu0) / dt);
             tracker.skeleton().fits = 0, tracker.skeleton().us_total = 0;
-            if (!mercury)
+            if (mercury)
+                std::printf("        Mercury: %d sets with Frame detector, %d sets published from legacy fallback\n",
+                            acquisition_sets, fallback_sets);
+            else
                 std::printf("        palm %3d calls %4.1f ms/batch  hand %3d calls %4.1f ms/batch\n",
                             s.palm_calls, s.palm_batches ? s.palm_ms / s.palm_batches : 0, s.hand_calls,
                             s.hand_batches ? s.hand_ms / s.hand_batches : 0);
@@ -1300,6 +1354,8 @@ int main(int argc, char **argv) {
                             h->speed);
             std::fflush(stdout);
             s = Stats{};
+            if (mercury) tracker.stats = Stats{};
+            acquisition_sets = fallback_sets = 0;
             t_status = now, cpu0 = cpu1;
             latency.clear(), hands_sum = 0, resid_sum = 0, resid_n = 0, left_sets = right_sets = both_sets = 0;
             color_steps = 0;

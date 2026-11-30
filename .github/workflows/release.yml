@@ -29,6 +29,8 @@ jobs:
         run: bash scripts/build.sh
       - name: Validate FrameHands service and dashboard commands
         run: python3 -m unittest discover -s tests -v
+      - name: Exercise Mercury with the pinned models
+        run: bash hands/mercury/test.sh
       - name: Check binary architecture and external libraries
         run: |
           file hands/build/fh-camd hands/build/fh-hands renderer/build/framehands-view dashboard/build/framehands-dashboard pointer/build/fh-input pointer/build/driver_fh_pointer.so

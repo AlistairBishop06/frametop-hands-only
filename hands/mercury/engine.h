@@ -14,6 +14,10 @@ struct MercuryFrame {
     int width, height, stride;
 };
 
+struct MercurySeed {
+    float x, y, size; // A detected hand's centre and width, in input image pixels. Zero size means absent.
+};
+
 struct MercuryPose {
     int views; // bit 0: left camera contributed, bit 1: right camera contributed
     double joints[21][3]; // head-relative metres, in FrameHands joint order
@@ -23,5 +27,7 @@ struct MercuryPose {
 extern "C" {
 void *fh_mercury_create(const MercuryCamera *cameras, const char *models);
 void fh_mercury_destroy(void *tracker);
-bool fh_mercury_process(void *tracker, const MercuryFrame *frames, int64_t capture_ns, MercuryPose *poses);
+// Seeds are optional and indexed by view, then hand side. Mercury still estimates all of the joints.
+bool fh_mercury_track(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
+                      const MercurySeed (*seeds)[2], MercuryPose *poses);
 }

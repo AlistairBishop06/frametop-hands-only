@@ -95,7 +95,8 @@ extern "C" void fh_mercury_destroy(void *tracker) {
     delete static_cast<Engine *>(tracker);
 }
 
-extern "C" bool fh_mercury_process(void *tracker, const MercuryFrame *frames, int64_t capture_ns, MercuryPose *poses) {
+extern "C" bool fh_mercury_track(void *tracker, const MercuryFrame *frames, int64_t capture_ns,
+                                 const MercurySeed (*seeds)[2], MercuryPose *poses) {
     auto &engine = *static_cast<Engine *>(tracker);
     xrt_frame input[2]{};
     if (frames[0].width != frames[1].width || frames[0].height != frames[1].height) return false;
@@ -113,13 +114,20 @@ extern "C" bool fh_mercury_process(void *tracker, const MercuryFrame *frames, in
         // The upstream synchronous call borrows these grayscale buffers for the duration of process().
         input[i].data = const_cast<uint8_t *>(frame.data);
     }
+    using namespace xrt::tracking::hand::mercury;
+    auto &internal = HandTracking::fromC(engine.sync);
+    for (int view = 0; view < 2; ++view) {
+        for (int side = 0; side < 2; ++side) {
+            const MercurySeed seed = seeds ? seeds[view][side] : MercurySeed{};
+            auto &region = internal.external_regions[view][side];
+            region = {ROIProvenance::HAND_DETECTION, {seed.x, seed.y}, seed.size, seed.size > 0, false};
+        }
+    }
     xrt_hand_joint_set result[2]{};
     int64_t timestamp = 0;
     t_ht_sync_process(engine.sync, &input[0], &input[1], &result[0], &result[1], &timestamp);
     if (timestamp != capture_ns) return false;
 
-    // Pinned Mercury source, whose synchronous interface is the first member.
-    const auto &internal = *reinterpret_cast<const xrt::tracking::hand::mercury::HandTracking *>(engine.sync);
     for (int hand = 0; hand < 2; ++hand) {
         auto &pose = poses[hand];
         pose = {};

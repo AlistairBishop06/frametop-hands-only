@@ -1,0 +1,137 @@
+--- a/src/xrt/tracking/hand/mercury/hg_sync.cpp
++++ b/src/xrt/tracking/hand/mercury/hg_sync.cpp
+@@ -409,25 +409,21 @@
+ 
+ 	size_t active_camera = hgt->detection_counter++ % 2;
+ 
+-	int num_views = 0;
+ 
+ 	if (hgt->tuneable_values.always_run_detection_model || hgt->refinement.optimizing ||
+ 	    hgt->tuneable_values.detection_model_in_both_views) {
+ 		u_worker_group_push(hgt->group, run_hand_detection, &infos[0]);
+ 		u_worker_group_push(hgt->group, run_hand_detection, &infos[1]);
+-		num_views = 2;
+ 		u_worker_group_wait_all(hgt->group);
+ 	} else {
+ 		run_hand_detection(&infos[active_camera]);
+-		num_views = 1;
+ 	}
+ 
+ 
+ 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+-		float confidence_sum = (infos[0].outputs[hand_idx].hand_detection_confidence +
+-		                        infos[1].outputs[hand_idx].hand_detection_confidence) /
+-		                       float(num_views);
+-		if (confidence_sum < 0.92) {
++		// The detector already thresholds each view. The optimizer supports
++		// a single visible view, including during initial hand size refinement.
++		if (!infos[0].outputs[hand_idx].found && !infos[1].outputs[hand_idx].found) {
+ 			continue;
+ 		}
+ 
+@@ -808,6 +804,29 @@
+ 		dispatch_and_process_hand_detections(hgt);
+ 	}
+ 
++	// FrameHands can suggest a region when the camera-specific detector has a clear view.
++	// Preserve native detections, including when the two detectors disagree on handedness.
++	for (int hand = 0; hand < 2; ++hand) {
++		if (hgt->last_frame_hand_detected[hand]) {
++			continue;
++		}
++		for (int view = 0; view < 2; ++view) {
++			const auto &seed = hgt->external_regions[view][hand];
++			auto &region = hgt->views[view].regions_of_interest_this_frame[hand];
++			const auto &other = hgt->views[view].regions_of_interest_this_frame[!hand];
++			if (!seed.found || region.found) {
++				continue;
++			}
++			const float distance = std::hypot(seed.center_px.x - other.center_px.x,
++			                                  seed.center_px.y - other.center_px.y);
++			if (other.found && distance < 0.6f * std::max(seed.size_px, other.size_px)) {
++				continue;
++			}
++			region = seed;
++			hgt->this_frame_hand_detected[hand] = true;
++		}
++	}
++
+ 	stop_everything_if_hands_are_overlapping(hgt);
+ 
+ 	//!@todo does this go here?
+@@ -882,32 +901,26 @@
+ 
+ 	// Dispatch the optimizers!
+ 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+-
+-
++		bool visible = false;
+ 		for (int view_idx = 0; view_idx < 2; view_idx++) {
+-			if (!hgt->views[view_idx].regions_of_interest_this_frame[hand_idx].found) {
+-				// to the next view
+-				continue;
+-			}
+-
+-			if (!hgt->keypoint_outputs[hand_idx].views[view_idx].active) {
+-				HG_DEBUG(hgt, "Removing hand %d because keypoint estimator said to!", hand_idx);
+-				hgt->this_frame_hand_detected[hand_idx] = false;
+-			}
+-		}
+-
++			auto &region = hgt->views[view_idx].regions_of_interest_this_frame[hand_idx];
++			auto &keypoints = hgt->keypoint_outputs[hand_idx].views[view_idx];
++			if (region.found && !keypoints.active) {
++				HG_DEBUG(hgt, "Removing view %d for hand %d because keypoint estimator said to!",
++				         view_idx, hand_idx);
++			}
++			keypoints.active = region.found && keypoints.active;
++			region.found = keypoints.active;
++			visible = visible || keypoints.active;
++		}
++
++		hgt->this_frame_hand_detected[hand_idx] = hgt->this_frame_hand_detected[hand_idx] && visible;
+ 		if (!hgt->this_frame_hand_detected[hand_idx]) {
+ 			continue;
+ 		}
+ 
+-
+-		for (int view = 0; view < 2; view++) {
+-			hand_region_of_interest &from_model = hgt->views[view].regions_of_interest_this_frame[hand_idx];
+-			if (!from_model.found) {
+-				hgt->keypoint_outputs[hand_idx].views[view].active = false;
+-			}
+-		}
+-
++		const bool stereo = hgt->keypoint_outputs[hand_idx].views[0].active &&
++		                    hgt->keypoint_outputs[hand_idx].views[1].active;
+ 		if (hgt->tuneable_values.scribble_keypoint_model_outputs && hgt->debug_scribble) {
+ 			for (int view_idx = 0; view_idx < 2; view_idx++) {
+ 
+@@ -949,7 +962,7 @@
+ 		                  hgt->keypoint_outputs[hand_idx],          //
+ 		                  !hgt->last_frame_hand_detected[hand_idx], //
+ 		                  smoothing_factor,
+-		                  optimize_hand_size,                              //
++		                  optimize_hand_size && stereo,                    //
+ 		                  hgt->target_hand_size,                           //
+ 		                  hgt->refinement.hand_size_refinement_schedule_y, //
+ 		                  hgt->tuneable_values.amt_use_depth.val,
+@@ -975,7 +988,7 @@
+ 		avg_hand_size += out_hand_size;
+ 		num_hands++;
+ 
+-		if (!any_hands_are_only_visible_in_one_view) {
++		if (!any_hands_are_only_visible_in_one_view && stereo) {
+ 			hgt->refinement.hand_size_refinement_schedule_x +=
+ 			    hand_confidence_value(reprojection_error, hgt->keypoint_outputs[hand_idx]);
+ 		}
+--- a/src/xrt/tracking/hand/mercury/hg_sync.hpp
++++ b/src/xrt/tracking/hand/mercury/hg_sync.hpp
+@@ -291,6 +291,7 @@
+ 	// These are produced by the keypoint estimator and consumed by the nonlinear optimizer
+ 	// left hand, right hand THEN left view, right view
+ 	struct one_frame_input keypoint_outputs[2];
++	hand_region_of_interest external_regions[2][2] = {}; // view, hand side
+ 
+ 	// Used to track whether this hand has *ever* been seen during this user's session, so that we can spend some
+ 	// extra time optimizing their hand size if one of their hands isn't visible for the first bit.
