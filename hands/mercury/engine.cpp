@@ -1,5 +1,5 @@
 #include "engine.h"
-#include "../track/mercury_stability.h"
+#include "../track/mercury_pose.h"
 
 #include "hg_sync.hpp"
 #include "math/m_api.h"
@@ -144,48 +144,52 @@ extern "C" bool fh_mercury_track_v2(void *tracker, const MercuryFrame *frames, i
             pose.warming = true;
             continue;
         }
+        using mercury_tracking::ObservedJoint;
+        V3 origins[2], fitted[21], rays[2][21];
+        ObservedJoint seen[21];
+        for (int view = 0; view < 2; ++view) std::copy_n(engine.cameras[view].origin, 3, origins[view].begin());
         for (int j = 0; j < 21; ++j) {
             const auto &joint = result[hand].values.hand_joint_set_default[joints[j]].relation.pose.position;
-            auto &point = pose.joints[j];
-            head_ray(engine.cameras[0], joint, point);
-            for (int k = 0; k < 3; ++k) point[k] += engine.cameras[0].origin[k];
-            if (!std::all_of(std::begin(point), std::end(point), [](double x) { return std::isfinite(x); })) {
+            V3 &point = fitted[j];
+            head_ray(engine.cameras[0], joint, point.data());
+            point = point + origins[0];
+            if (!std::all_of(point.begin(), point.end(), [](double x) { return std::isfinite(x); })) {
                 pose.views = 0;
                 break;
             }
+            if (pose.views == 3) {
+                const V3 a = rays[0][j] = observed_ray(engine.cameras[0], observations[0], j);
+                const V3 b = rays[1][j] = observed_ray(engine.cameras[1], observations[1], j);
+                if (!(dot(a, a) > 0.99 && dot(b, b) > 0.99)) {
+                    pose.views = 0;
+                    break;
+                }
+                if (observations[0].keypoints_in_scaled_stereographic[j].confidence_xy >= 0.25f &&
+                    observations[1].keypoints_in_scaled_stereographic[j].confidence_xy >= 0.25f)
+                    seen[j].valid = mercury_tracking::stereo_landmark(origins[0], origins[1], a, b, point, 0.09, seen[j].point);
+            }
+        }
+        if (!pose.views) continue;
+        if (pose.views == 3) {
+            const auto usable_tip = [&](int j) { return seen[j].valid && norm(seen[j].point - fitted[j]) <= 0.04; };
+            if (usable_tip(4)) {
+                for (int i = 0; i < 2; ++i) {
+                    const int finger = mercury_tracking::kTips[i + 1];
+                    if (usable_tip(finger)) pose.stereo_pinch[i] = norm(seen[4].point - seen[finger].point);
+                }
+            }
+            mercury_tracking::align_palm(fitted, seen);
+            mercury_tracking::align_fingers(fitted, seen);
+        }
+        for (int j = 0; j < 21; ++j) {
+            std::copy_n(fitted[j].begin(), 3, pose.joints[j]);
             pose.error[j] = -1;
             if (pose.views == 3) {
-                double error2 = 0;
-                for (int view = 0; view < 2; ++view) {
-                    const auto &camera = engine.cameras[view];
-                    const V3 offset{point[0] - camera.origin[0], point[1] - camera.origin[1], point[2] - camera.origin[2]};
-                    const V3 miss = mercury_tracking::cross(offset, observed_ray(camera, observations[view], j));
-                    error2 += dot(miss, miss);
-                }
-                pose.error[j] = std::sqrt(error2 * 0.5);
-            }
-            if (!std::isfinite(pose.error[j])) {
-                pose.views = 0;
-                break;
+                const V3 x = mercury_tracking::cross(fitted[j] - origins[0], rays[0][j]);
+                const V3 y = mercury_tracking::cross(fitted[j] - origins[1], rays[1][j]);
+                pose.error[j] = std::sqrt((dot(x, x) + dot(y, y)) * 0.5);
             }
         }
-        if (pose.views != 3) continue;
-        V3 origins[2], tips[3];
-        bool valid[3]{};
-        for (int view = 0; view < 2; ++view) std::copy_n(engine.cameras[view].origin, 3, origins[view].begin());
-        for (int i = 0; i < 3; ++i) {
-            const int joint = mercury_tracking::kTips[i];
-            if (observations[0].keypoints_in_scaled_stereographic[joint].confidence_xy < 0.25f ||
-                observations[1].keypoints_in_scaled_stereographic[joint].confidence_xy < 0.25f)
-                continue;
-            V3 fitted;
-            std::copy_n(pose.joints[joint], 3, fitted.begin());
-            valid[i] = mercury_tracking::stereo_tip(origins[0], origins[1],
-                observed_ray(engine.cameras[0], observations[0], joint),
-                observed_ray(engine.cameras[1], observations[1], joint), fitted, tips[i]);
-        }
-        for (int i = 0; i < 2; ++i)
-            if (valid[0] && valid[i + 1]) pose.stereo_pinch[i] = norm(tips[0] - tips[i + 1]);
     }
     return true;
 }

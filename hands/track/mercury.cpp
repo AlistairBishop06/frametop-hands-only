@@ -76,7 +76,8 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
     views_ = hand_count_ = 0;
     // A stationary hand can start a tap between two 15 Hz samples. Keep
     // interaction at camera cadence while a hand is present or briefly lost.
-    interval_ = last_pose_ns_ && time - last_pose_ns_ <= mercury_tracking::kTrackGapNs ? 1.0 / 30 : 0.10;
+    interval_ = last_pose_ns_ && time - last_pose_ns_ <= mercury_tracking::kTrackGapNs ?
+                    mercury_tracking::kActiveInterval : 0.10;
     const auto engine = engines_.find(pair);
     if (engine == engines_.end()) return {};
     const auto left = images.find(pair[0]), right = images.find(pair[1]);
@@ -125,7 +126,7 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         const auto &pose = poses[i];
         const int64_t gap = time - hand.seen_ns;
         if (!pose.views) {
-            if (pose.warming) interval_ = 1.0 / 30;
+            if (pose.warming) interval_ = mercury_tracking::kActiveInterval;
             continue;
         }
         const bool new_hand = !hand.id || gap > mercury_tracking::kTrackGapNs;
@@ -153,7 +154,7 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         const bool changed_pair = last_pose_pairs_[i] && last_pose_pairs_[i] != &engine->first;
         if (!continuity_[i].accept(points, eye, unsigned(pose.views), residual, changed_pair, time)) {
             ++stats.lost;
-            interval_ = std::min(interval_, 1.0 / 30);
+            interval_ = mercury_tracking::kActiveInterval;
             continue;
         }
         last_pose_pairs_[i] = &engine->first;
@@ -206,7 +207,7 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
             skeleton.observe(hand.fit, hand.pts, i ? 1 : -1, hand.residual, time);
         active.push_back(&hand);
         last_pose_ns_ = time;
-        interval_ = 1.0 / 30;
+        interval_ = mercury_tracking::kActiveInterval;
     }
     hand_count_ = active.size();
     stats.step_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

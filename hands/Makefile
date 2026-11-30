@@ -60,7 +60,7 @@ build/frame-pair-test: tests/frame_pair_test.cpp track/frame_pair.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tests/frame_pair_test.cpp
 
-build/mercury-stability-test: tests/mercury_stability_test.cpp track/mercury_stability.h track/geom.h
+build/mercury-stability-test: tests/mercury_stability_test.cpp track/mercury_pose.h track/mercury_stability.h track/geom.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tests/mercury_stability_test.cpp
 

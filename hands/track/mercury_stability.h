@@ -8,6 +8,22 @@
 namespace mercury_tracking {
 
 inline constexpr int64_t kTrackGapNs = 300'000'000;
+inline constexpr int kActiveHz = 40;
+inline constexpr double kActiveInterval = 1.0 / kActiveHz;
+
+class FrameCadence {
+public:
+    uint64_t next(uint64_t capture, uint64_t previous_deadline, uint64_t interval) {
+        // Keep the phase on a faster camera. Scheduling from each accepted frame
+        // would divide 60 Hz by two when aiming for any rate between 30 and 60.
+        const bool same_phase = interval == interval_ && previous_deadline &&
+                                capture >= previous_deadline && capture - previous_deadline < interval;
+        interval_ = interval;
+        return same_phase ? previous_deadline + interval : capture + interval - 4'000'000;
+    }
+private:
+    uint64_t interval_ = 0;
+};
 
 inline V3 palm_center(const V3 (&points)[21]) {
     return (points[0] + points[5] + points[9] + points[13] + points[17]) * 0.2;
@@ -21,7 +37,7 @@ inline constexpr std::array<int, 3> kTips{4, 8, 12};
 
 // Midpoint of the closest points on two observed rays. Ignore a poorly
 // conditioned depth estimate, inconsistent rays, or an occluded tip far from the fit.
-inline bool stereo_tip(V3 left, V3 right, V3 u, V3 v, V3 fitted, V3 &point) {
+inline bool stereo_landmark(V3 left, V3 right, V3 u, V3 v, V3 fitted, double max_offset, V3 &point) {
     const double c = dot(u, v), det = 1 - c * c;
     if (!(det > 0.015)) return false;
     const V3 baseline = right - left;
@@ -30,7 +46,7 @@ inline bool stereo_tip(V3 left, V3 right, V3 u, V3 v, V3 fitted, V3 &point) {
     if (!(x > 0.10 && y > 0.10 && x < 1.25 && y < 1.25)) return false;
     const V3 p = left + u * x, q = right + v * y;
     point = (p + q) * 0.5;
-    return norm(p - q) <= 0.008 && norm(point - fitted) <= 0.040;
+    return norm(p - q) <= 0.008 && norm(point - fitted) <= max_offset;
 }
 
 class PoseContinuity {

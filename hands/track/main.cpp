@@ -722,6 +722,8 @@ int main(int argc, char **argv) {
     std::map<std::string, uint64_t> lit_seen;   // per colour camera: the frame last counted for the light
     const uint64_t start = mono_ns();
     uint64_t t_status = start, next_ns = 0, t_want = 0, t_glog = 0;
+    mercury_tracking::FrameCadence mercury_cadence;
+    int last_color_request = 0;
     double cpu0 = cpu_seconds();
     std::vector<double> latency;
     double hands_sum = 0, resid_sum = 0;
@@ -806,32 +808,53 @@ int main(int argc, char **argv) {
         write_sides();
     };
 
-    // The colour pair's newest frames if both are newer than last used and taken together
-    // (their own clock): their time, on the mono cameras' capture clock, else 0.
-    auto color_pair = [&](int64_t raw_off, bool copy, std::map<std::string, Image> &images) -> uint64_t {
+    const auto recent_frames = [&](int camera, uint64_t consumed) {
+        std::array<fh_frames::Stamp, FH_RING_SLOTS> frames{};
+        uint64_t n = ring.latest(camera);
+        for (auto &frame : frames) {
+            if (n <= consumed) break;
+            fh_ring_slot_t meta;
+            if (ring.meta(camera, n, &meta)) frame = {n, meta.capture_ns, meta.dqbuf_ns};
+            --n;
+        }
+        return frames;
+    };
+    // Pick a fresh synchronized pair using the colour cameras' own clock,
+    // then map its timestamp onto the mono cameras' capture clock.
+    auto color_pair = [&](int64_t raw_off, std::map<std::string, Image> &images, uint64_t earliest = 0) -> uint64_t {
+        if (color.size() != 2 || mono_delay_ns < 0) return 0;
         fh_ring_slot_t meta[2];
         std::string names[2];
+        int cameras[2];
         uint64_t n[2];
         int k = 0;
         for (auto &[name, i] : color) {
+            cameras[k] = i;
             names[k] = name, n[k] = ring.latest(i);
             if (n[k] <= last[name] || !ring.meta(i, n[k], &meta[k])) return 0;
             ++k;
         }
-        if (k != 2 || mono_delay_ns < 0) return 0;
-        const int64_t apart = int64_t(meta[0].capture_ns) - int64_t(meta[1].capture_ns);
-        if (std::llabs(apart) > 3'000'000) return 0;   // one is a frame ahead: wait for the other
-        const uint64_t dq = std::min(meta[0].dqbuf_ns, meta[1].dqbuf_ns);
+        uint64_t dq = std::min(meta[0].dqbuf_ns, meta[1].dqbuf_ns);
+        if (std::max(meta[0].capture_ns, meta[1].capture_ns) -
+            std::min(meta[0].capture_ns, meta[1].capture_ns) > fh_frames::kMaxSkewNs) {
+            const auto pair = fh_frames::latest_pair(recent_frames(cameras[0], last[names[0]]),
+                                                      recent_frames(cameras[1], last[names[1]]));
+            if (!pair[0].frame) return 0;
+            n[0] = pair[0].frame;
+            n[1] = pair[1].frame;
+            dq = std::min(pair[0].dequeue, pair[1].dequeue);
+        }
         const uint64_t t = uint64_t(int64_t(dq) - int64_t(mono_delay_ns) + raw_off);
-        if (!copy) return t;
-        for (int j = 0; j < 2; ++j) {
-            const int i = color[names[j]];
-            if (!ring.read(i, n[j], pixels[names[j]], &meta[j])) return 0;
-            const auto &c = ring.camera(i);
-            images[names[j]] = {pixels[names[j]].data(), int(c.width), int(c.height), int(c.width)};
+        if (t >= earliest) {
+            for (int j = 0; j < 2; ++j)
+                if (!ring.read(cameras[j], n[j], pixels[names[j]], &meta[j])) return 0;
+            for (int j = 0; j < 2; ++j) {
+                const auto &c = ring.camera(cameras[j]);
+                images[names[j]] = {pixels[names[j]].data(), int(c.width), int(c.height), int(c.width)};
+            }
         }
         for (int j = 0; j < 2; ++j) last[names[j]] = n[j];
-        return t;
+        return t >= earliest ? t : 0;
     };
     auto switch_to = [&](Cams to, const char *why) {
         if (to == mode) return;
@@ -850,6 +873,7 @@ int main(int argc, char **argv) {
         }
         std::printf("cameras: %s -> %s (%s)\n", cams_name(mode), cams_name(to), why);
         mode = to;
+        if (mercury) next_ns = 0;
     };
     auto ambient = [&] {   // the mono cameras' dark frames: the room's IR light
         double sum = 0;
@@ -989,10 +1013,16 @@ int main(int argc, char **argv) {
         const bool want_color = !color.empty() &&
                                 (((mercury && !calibrating) ? mode == Cams::Color : mode != Cams::Mono) ||
                                  rec || g_record);
-        if (!color.empty() && now0 - t_want > 1'000'000'000) {
+        const bool fast_color = mercury && mode == Cams::Color && mercury->interval() <= mercury_tracking::kActiveInterval;
+        const int color_request = want_color ? (fast_color ? 60 : 30) : 0;
+        if (!color.empty() && (last_color_request != color_request || now0 - t_want > 1'000'000'000)) {
             t_want = now0;
-            if (want_color) {
-                if (FILE *f = std::fopen(want_file.c_str(), "w")) std::fputs("30\n", f), std::fclose(f);
+            last_color_request = color_request;
+            if (color_request) {
+                if (FILE *f = std::fopen(want_file.c_str(), "w")) {
+                    std::fprintf(f, "%d\n", color_request);
+                    std::fclose(f);
+                }
             } else {
                 unlink(want_file.c_str());
             }
@@ -1007,7 +1037,7 @@ int main(int argc, char **argv) {
                 (rt.tv_sec - st.st_mtim.tv_sec) * 1e9 + (rt.tv_nsec - st.st_mtim.tv_nsec) < 1e9)
                 if (FILE *f = std::fopen(want_hz_file.c_str(), "r")) {
                     if (std::fscanf(f, "%lf", &want_hz) != 1 || !(want_hz > 0)) want_hz = 0;
-                    want_hz = std::min(want_hz, 30.0);
+                    want_hz = std::min(want_hz, mercury ? double(mercury_tracking::kActiveHz) : 30.0);
                     std::fclose(f);
                 }
         }
@@ -1043,20 +1073,8 @@ int main(int argc, char **argv) {
                 bool matched = false;
                 if (lead.size() == 2) {
                     const auto &a = lead[0], &b = lead[1];
-                    auto recent = [&](const std::string &name) {
-                        std::array<fh_frames::Stamp, FH_RING_SLOTS> frames{};
-                        const int cam = index.at(name);
-                        const uint64_t after = last.at(name);
-                        uint64_t n = ring.latest(cam);
-                        for (auto &frame : frames) {
-                            if (n <= after) break;
-                            fh_ring_slot_t meta;
-                            if (ring.meta(cam, n, &meta)) frame = {n, meta.capture_ns, meta.dqbuf_ns};
-                            --n;
-                        }
-                        return frames;
-                    };
-                    const auto pair = fh_frames::latest_pair(recent(a), recent(b));
+                    const auto pair = fh_frames::latest_pair(recent_frames(index.at(a), last.at(a)),
+                                                              recent_frames(index.at(b), last.at(b)));
                     matched = pair[0].frame != 0;
                     if (matched) {
                         latest[a] = pair[0].frame; latest[b] = pair[1].frame;
@@ -1156,7 +1174,7 @@ int main(int argc, char **argv) {
             }
             if (!track || tmin < next_ns) continue;   // not needed yet at the current rate
             if (!use_mono) images.clear();            // colour only, driven by mono while recording
-            if (use_color && color_pair(raw_off, true, images)) ++color_steps;
+            if (use_color && color_pair(raw_off, images)) ++color_steps;
             if (images.empty()) continue;
         } else {
             // colour only: a new pair of colour frames
@@ -1169,16 +1187,11 @@ int main(int argc, char **argv) {
                 }
                 break;
             }
-            const uint64_t t = color_pair(raw_off, false, images);
+            const uint64_t t = color_pair(raw_off, images, next_ns);
             if (!t) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 continue;
             }
-            if (t < next_ns) {   // not needed yet: pass it by without copying
-                for (auto &[name, i] : color) last[name] = ring.latest(i);
-                continue;
-            }
-            if (!color_pair(raw_off, true, images)) continue;
             tmin = t, ++color_steps;
             for (auto &[name, i] : color) {
                 fh_ring_slot_t meta;
@@ -1265,11 +1278,10 @@ int main(int argc, char **argv) {
         // a gesture down or closing gets the full rate, even while the palm holds still
         // and so does a reader that asks for it (want-hz)
         const double interval = mercury ? mercury->interval() : tracker.interval();
-        next_ns = tmin + uint64_t((std::min({interval,
-                                             calibrating || pinch.engaged() || middle.engaged() || grip.engaged()
-                                                 ? 1 / 30.0 : 1.0,
-                                             want_hz > 0 ? 1 / want_hz : 1.0}) -
-                                   0.005) * 1e9);
+        const bool engaged = calibrating || pinch.engaged() || middle.engaged() || grip.engaged();
+        const double period = std::min({interval, engaged ? 1 / 30.0 : 1.0, want_hz > 0 ? 1 / want_hz : 1.0});
+        next_ns = mercury ? mercury_cadence.next(tmin, next_ns, uint64_t(period * 1e9)) :
+                            tmin + uint64_t((period - 0.005) * 1e9);
         if (publish) pub.write(hands, capture);
         if (publish && gestures_on) gestures.write(pinch, grip, capture, &middle);
         if (status > 0 && dq) latency.push_back((mono_ns() - dq) / 1e6);

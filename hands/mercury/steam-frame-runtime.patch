@@ -60,10 +60,14 @@
 +	uint64_t last_framehands_detection_ns = 0;
 --- a/src/xrt/tracking/hand/mercury/kine_lm/lm_main.cpp
 +++ b/src/xrt/tracking/hand/mercury/kine_lm/lm_main.cpp
-@@ -971,3 +970,0 @@
+@@ -546 +546,2 @@
+-		T middlepxmdepth = model_joints_rel_camera[Joint21::INDX_PXM].norm();
++		// The network's relative depths are anchored at the middle knuckle.
++		T middlepxmdepth = model_joints_rel_camera[Joint21::MIDL_PXM].norm();
+@@ -971,3 +971,0 @@
 -	xrt_pose blah = XRT_POSE_IDENTITY;
 -	hand_init_guess(observation, target_hand_size, state.left_in_right, blah);
 -
-@@ -974,0 +972,2 @@
+@@ -974,0 +973,2 @@
 +		xrt_pose blah = XRT_POSE_IDENTITY;
 +		hand_init_guess(observation, target_hand_size, state.left_in_right, blah);

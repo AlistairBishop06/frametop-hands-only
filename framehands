@@ -457,10 +457,11 @@ def main(argv=None):
     cmd = args.command
     try:
         if cmd == "run-camd":
-            if config().get("DEBUG", "0") == "1":
+            debug = config().get("DEBUG", "0") == "1"
+            if debug:
                 os.environ["FH_CAMD_DEBUG"] = "1"
             binary = str(ROOT / "hands/build/fh-camd")
-            os.execv(binary, (binary, "--status", "10" if config().get("DEBUG", "0") == "1" else "60"))
+            os.execv(binary, (binary, "--status", "10" if debug else "60", "--color-fps", "60"))
         elif cmd == "run-tracker":
             os.execv(str(ROOT / "hands/build/fh-hands"), (str(ROOT / "hands/build/fh-hands"), *tracker_args()))
         elif cmd == "run-view":

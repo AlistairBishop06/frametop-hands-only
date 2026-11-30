@@ -1,4 +1,4 @@
-#include "../track/mercury_stability.h"
+#include "../track/mercury_pose.h"
 
 #include <cassert>
 
@@ -14,7 +14,71 @@ static void hand_at(V3 (&points)[21], V3 wrist, double index_offset = 0.04, bool
     points[8] = wrist + V3{0, index_offset, 0};
 }
 
+static void test_stereo_pose() {
+    V3 open[21], corrected[21];
+    hand_at(open, {0, 0, -0.40});
+    constexpr int bases[] = {5, 9, 13, 17};
+    for (int base : bases)
+        for (int i = 1; i <= 3; ++i) open[base + i] = open[base] + V3{0, 0, -0.022 * i};
+    ObservedJoint observations[21]{};
+    for (int j = 0; j < 21; ++j) observations[j] = {open[j], true};
+    for (int j = 0; j < 21; ++j) {
+        const V3 d = open[j] - open[0];
+        corrected[j] = open[0] + V3{-d[0], -d[1], d[2]};
+    }
+    const V3 mirrored_index = corrected[5];
+    observations[17].valid = false;
+    align_palm(corrected, observations);
+    assert(corrected[5] == mirrored_index);
+    observations[17].valid = true;
+    align_palm(corrected, observations);
+    assert(norm(corrected[5] - open[5]) < 1e-9);
+
+    for (bool fist : {false, true}) {
+        std::copy_n(open, 21, corrected);
+        for (int base : bases) {
+            if (!fist && (base == 5 || base == 17)) continue;
+            observations[base + 1].point = open[base] + V3{0, -0.0176, -0.0132};
+            observations[base + 2].point = observations[base + 1].point + V3{0, -0.022, 0};
+            observations[base + 3].point = observations[base + 2].point + V3{0, -0.0176, 0.0132};
+        }
+        align_fingers(corrected, observations);
+        for (int base : bases) {
+            if (!fist && (base == 5 || base == 17)) {
+                assert(corrected[base + 3] == open[base + 3]);
+                continue;
+            }
+            assert(norm(corrected[base + 3] - observations[base + 3].point) < 0.018);
+            for (int j = base + 1; j <= base + 3; ++j)
+                assert(std::abs(norm(corrected[j] - corrected[j - 1]) - 0.022) < 1e-9);
+        }
+    }
+    std::copy_n(open, 21, corrected);
+    observations[6].valid = observations[7].valid = false;
+    align_fingers(corrected, observations);
+    assert(corrected[8] == open[8]); // a lone tip cannot close a finger
+}
+
+static int accepted_per_second(int source_hz) {
+    constexpr uint64_t second = 1'000'000'000;
+    FrameCadence cadence;
+    uint64_t next = 0;
+    int accepted = 0;
+    for (int i = 0; i < source_hz; ++i) {
+        const uint64_t capture = second + uint64_t(i) * second / source_hz;
+        if (capture >= next) {
+            ++accepted;
+            next = cadence.next(capture, next, second / kActiveHz);
+        }
+    }
+    return accepted;
+}
+
 int main() {
+    test_stereo_pose();
+    assert(accepted_per_second(30) == 30);
+    assert(accepted_per_second(40) == 40);
+    assert(accepted_per_second(60) == 40);
     constexpr int64_t start = 1'000'000'000, tick = 33'000'000;
     PoseContinuity depth;
     V3 points[21];
@@ -58,8 +122,8 @@ int main() {
 
     const V3 left{-0.06, 0, 0}, right{0.06, 0, 0}, tip{0.02, 0.03, -0.40};
     V3 measured;
-    assert(stereo_tip(left, right, unit(tip - left), unit(tip - right), tip + V3{0, 0, 0.017}, measured));
+    assert(stereo_landmark(left, right, unit(tip - left), unit(tip - right), tip + V3{0, 0, 0.017}, 0.04, measured));
     assert(norm(measured - tip) < 1e-9);
-    assert(!stereo_tip(left, right, unit(tip - left), unit(tip - left), tip, measured));
-    assert(!stereo_tip(left, right, unit(tip - left), unit(tip - right + V3{0, 0.04, 0}), tip, measured));
+    assert(!stereo_landmark(left, right, unit(tip - left), unit(tip - left), tip, 0.04, measured));
+    assert(!stereo_landmark(left, right, unit(tip - left), unit(tip - right + V3{0, 0.04, 0}), tip, 0.04, measured));
 }
