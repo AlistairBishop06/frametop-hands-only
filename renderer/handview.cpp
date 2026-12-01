@@ -44,6 +44,7 @@
 //   poses <S>                 the head's poses over the last S seconds (at most 20; kept 30 times a
 //                             second) -> "ok" and a line each: "<CLOCK_MONOTONIC ns> <3x4 row-major,
 //                             standing universe>" (for diagnostic capture)
+#include "../config/ft_conf.h"
 #include "../config/ftsock.h"
 #include "gpuctx.h"
 #include "handcut.h"
@@ -1301,7 +1302,7 @@ int main(int argc, char **argv) {
     Look look = ReadLook(lookLog);
     if (!lookLog.empty()) std::fprintf(stderr, "%s\n", lookLog.c_str());
     if (snapshot) return Snapshot(snapshot, res, seconds > 0 ? seconds : 5, look);
-    std::string configuredModel = handcut::Setting("HANDS_VIEW_MODEL", "asset");
+    Look configured = look;
 
     const int sock = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     {
@@ -1341,10 +1342,10 @@ int main(int argc, char **argv) {
     handcut::Hands hands;
     // between the tracking's frames and past them (handhold.h): HANDS_VIEW_SMOOTH=0 draws each frame as it
     // comes, and a hand only while it's tracked; HANDS_VIEW_HOLD seconds a lost hand stays (3)
-    const bool smooth = handcut::Setting("HANDS_VIEW_SMOOTH", "1") != "0";
+    bool smooth = handcut::Setting("HANDS_VIEW_SMOOTH", "1") != "0";
     handhold::Params holdK;
     holdK.holdS = std::clamp(std::atof(handcut::Setting("HANDS_VIEW_HOLD", "3").c_str()), 0.0, 30.0);
-    int64_t nextSmoothSettings = 0;
+    ft_conf::Watch settings;
     handmesh::Mesh mesh;
     handskin::Bones bones;
     handrobot::Bones robot;
@@ -1375,19 +1376,29 @@ int main(int argc, char **argv) {
     while (!g_stop && (seconds <= 0 || (MonoNs() - start) / 1e9 < seconds)) {
         const auto tick = std::chrono::steady_clock::now();
         const int64_t now = MonoNs();
-        if (now >= nextSmoothSettings) {
-            nextSmoothSettings = now + 750'000'000ll;
-            const std::string colour = handcut::Setting("HANDS_VIEW_COLOUR", "white");
-            if (FindColour(colour) && colour != look.colour) {
-                look.colour = colour;
+        if (settings.Changed(now)) {
+            std::string log;
+            const Look next = ReadLook(log);
+            if (!log.empty()) std::fprintf(stderr, "%s\n", log.c_str());
+            if (next.model != configured.model) look.model = next.model;
+            if (next.colour != configured.colour) look.colour = next.colour;
+            if (next.style != configured.style) look.style = next.style;
+            if (next.inRoom != configured.inRoom) look.inRoom = next.inRoom;
+            if (next.model != configured.model || next.colour != configured.colour ||
+                next.style != configured.style || next.inRoom != configured.inRoom)
+                for (Side &s : sides) s.lookDirty = true;
+            configured = next;
+            auto newForce = roomview::Force::Auto;
+            if (roomview::ParseForce(handcut::Setting("HANDS_ROOMVIEW", "auto"), &newForce) && newForce != force) {
+                force = newForce;
+                room.SetForce(force);
+            }
+            const bool newSmooth = handcut::Setting("HANDS_VIEW_SMOOTH", "1") != "0";
+            if (newSmooth != smooth) {
+                smooth = newSmooth;
                 for (Side &s : sides) s.lookDirty = true;
             }
-            const auto model = handcut::Setting("HANDS_VIEW_MODEL", "asset");
-            if (model != configuredModel) {
-                configuredModel = model;
-                if (ParseModel(model.c_str(), look.model))
-                    for (Side &s : sides) s.lookDirty = true;
-            }
+            holdK.holdS = std::clamp(std::atof(handcut::Setting("HANDS_VIEW_HOLD", "3").c_str()), 0.0, 30.0);
             const int level = std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
             holdK.blendMinMs = 5.0 + 0.22 * level;
             holdK.blendMaxMs = 35.0 + 1.3 * level;

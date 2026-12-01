@@ -271,8 +271,10 @@ static inline int ft_conf_number(const char *text, double *out)
 }
 
 #ifdef __cplusplus
+#include <cstdint>
 #include <map>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 namespace ft_conf {
@@ -322,6 +324,43 @@ inline std::string PreviewPath()
     char buf[1024];
     return ft_conf_preview_path(buf, sizeof(buf));
 }
+
+// The saved config and the preview are atomically replaced. Watch both so
+// idle services only stat the files and drafts apply promptly on save/cancel.
+class Watch {
+public:
+    bool Changed(uint64_t now_ns) {
+        if (now_ns < next_) return false;
+        next_ = now_ns + 100'000'000;
+        const auto saved = ReadStamp(saved_path_), preview = ReadStamp(preview_path_);
+        const bool changed = first_ || !(saved == saved_) || !(preview == preview_);
+        saved_ = saved;
+        preview_ = preview;
+        first_ = false;
+        return changed;
+    }
+
+private:
+    struct Stamp {
+        ino_t inode = 0;
+        off_t size = 0;
+        timespec modified{};
+        bool operator==(const Stamp &other) const {
+            return inode == other.inode && size == other.size && modified.tv_sec == other.modified.tv_sec &&
+                   modified.tv_nsec == other.modified.tv_nsec;
+        }
+    };
+
+    static Stamp ReadStamp(const std::string &path) {
+        struct stat st{};
+        return stat(path.c_str(), &st) == 0 ? Stamp{st.st_ino, st.st_size, st.st_mtim} : Stamp{};
+    }
+
+    const std::string saved_path_ = Path(), preview_path_ = PreviewPath();
+    Stamp saved_{}, preview_{};
+    uint64_t next_ = 0;
+    bool first_ = true;
+};
 
 // FH_<name> from the environment, then the preview, then the saved file, then def.
 inline std::string Setting(const char *name, const char *def)

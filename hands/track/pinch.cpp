@@ -427,16 +427,18 @@ void GesturePublisher::use(fh_gestures_t *mem, const Pinch &pinch, const Grip &g
             o.end_ns = mono_ns();
             o.flags = (o.flags & ~FH_PINCH_DOWN) | FH_PINCH_LOST;
         }
-    __atomic_store_n(&out_->seq, 2 * seq_, __ATOMIC_RELEASE);
     out_->begin_m = float(pinch.params().begin_m);
     out_->end_m = float(pinch.params().end_m);
     out_->grip_begin = float(grip.params().begin);
     out_->grip_end = float(grip.params().end);
+    __atomic_store_n(&out_->seq, 2 * seq_, __ATOMIC_RELEASE);
 }
 
 void GesturePublisher::write(const Pinch &pinch, const Grip &grip, uint64_t capture_ns, const Pinch *middle) {
     __atomic_store_n(&out_->seq, 2 * ++seq_ - 1, __ATOMIC_RELAXED);
     __atomic_thread_fence(__ATOMIC_RELEASE);
+    out_->begin_m = float(pinch.params().begin_m);
+    out_->end_m = float(pinch.params().end_m);
     static const fh_pinch_t none{};
     for (int g = 0; g < 3; ++g)
         for (int s = 0; s < 2; ++s) {

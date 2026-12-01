@@ -464,7 +464,7 @@ int RateAt(float x) {
 void PaintAdvanced() {
     const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197}, button{39,49,55};
     TextAt(56, 49, "Advanced Options", 46, ink);
-    TextAt(56, 113, "Changes preview after you stop editing. Some settings briefly reload tracking.", 25, muted);
+    TextAt(56, 113, "Changes preview as you edit. Some tracking settings briefly reload the tracker.", 25, muted);
     RoundRect(kClose, 20, button);
     TextAt(1172, 65, "x", 48, ink);
     for (size_t i = 0; i < advanced.tabs.size(); ++i) {

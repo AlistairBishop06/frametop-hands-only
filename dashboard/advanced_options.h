@@ -98,7 +98,7 @@ struct AdvancedOptions {
     void QueuePreview(const std::string &key, std::string value) {
         if (!Connected() || !pending.empty()) return;
         queued_[key] = std::move(value);
-        previewAt_ = std::max(std::chrono::steady_clock::now() + std::chrono::milliseconds(750), nextPreview_);
+        previewAt_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
         error.clear();
         savedMessage.clear();
     }
@@ -179,7 +179,6 @@ private:
     std::map<std::string, std::string> values_;
     std::map<std::string, std::string> queued_;
     std::chrono::steady_clock::time_point previewAt_{};
-    std::chrono::steady_clock::time_point nextPreview_{};
     bool saveAfterPreview_ = false;
     std::string received_;
 
@@ -192,7 +191,6 @@ private:
         std::string arguments;
         for (const auto &[key, value] : queued_) arguments += "\t" + key + "\t" + value;
         Send("preview", arguments);
-        nextPreview_ = std::chrono::steady_clock::now() + std::chrono::seconds(3);
     }
 
     void Disconnect() {

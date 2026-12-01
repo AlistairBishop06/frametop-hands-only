@@ -6,6 +6,21 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+if [[ -n ${FRAMEHANDS_PREBUILT:-} ]]; then
+    # Promote a verified package from the exact commit. Only the tag changes.
+    archive=framehands-aarch64.tar.gz
+    (cd "$FRAMEHANDS_PREBUILT" && sha256sum --check --strict SHA256SUMS)
+    gzip -dc "$FRAMEHANDS_PREBUILT/$archive" > "$tmp/payload.tar"
+    [[ $(tar -xOf "$tmp/payload.tar" ./.framehands-source-commit) == "$(git -C "$root" rev-parse HEAD)" ]]
+    tar --delete -f "$tmp/payload.tar" ./.framehands-release-tag
+    printf '%s\n' "${GITHUB_REF_NAME:?missing release tag}" > "$tmp/.framehands-release-tag"
+    tar --append --mtime='@0' --owner=0 --group=0 --numeric-owner \
+        -f "$tmp/payload.tar" -C "$tmp" ./.framehands-release-tag
+    gzip -n < "$tmp/payload.tar" > "$out/$archive"
+    (cd "$out" && sha256sum "$archive" > SHA256SUMS)
+    echo "$out/$archive"
+    exit 0
+fi
 mkdir -p "$tmp/hands/build" "$tmp/hands/camd" "$tmp/hands/models" "$tmp/renderer/build" "$tmp/renderer/assets" "$tmp/pointer/build" "$tmp/pointer/driver/fh_pointer/bin/linuxarm64" "$tmp/config" "$tmp/services" "$tmp/licenses" "$tmp/dashboard/build" "$tmp/dashboard/assets" "$tmp/scripts"
 cp "$root/hands/build/fh-camd" "$root/hands/build/fh-hands" "$tmp/hands/build/"
 cp -a "$root/hands/build/mercury" "$tmp/hands/build/"

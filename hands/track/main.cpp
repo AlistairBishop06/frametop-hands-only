@@ -289,21 +289,26 @@ int main(int argc, char **argv) {
     // the skeleton fit (track/skeleton.h): published as fh_hands version 2, and as version 1's
     // points and capsules; 0 publishes the One Euro filtered landmarks as before, and no skeleton
     bool skeleton = setting("HANDS_SKELETON") != "0";
-    PinchParams pinch_params;
-    pinch_params.dip = setting("HANDS_PINCH_DIP") == "1";
-    setting_number("HANDS_PINCH_FIST_CURL", pinch_params.fist_curl);
-    // How easily a pinch lets go (user, 2026-10-11, gaze + hands: "taps and pinches release way too easily
-    // even when I haven't actually released them": ends came at 4-6 cm, and grips took pinches 130 ms in):
-    // HANDS_PINCH_END (m), HANDS_PINCH_DRAG_OPEN (m), HANDS_PINCH_DRAG_OPEN_S, HANDS_GRIP_TAKEOVER_S.
-    auto num = [&](const char *key, double &v, double lo, double hi) {
-        if (setting_number(key, v)) v = std::clamp(v, lo, hi);
+    PinchParams pinch_options;
+    std::optional<double> pinch_begin, pinch_end, pinch_fist_curl;
+    std::optional<bool> pinch_dip;
+    auto read_pinch_settings = [&] {
+        PinchParams p = pinch_options;
+        auto num = [&](const char *key, double &v, double lo, double hi) {
+            if (setting_number(key, v)) v = std::clamp(v, lo, hi);
+        };
+        num("HANDS_PINCH_BEGIN", p.begin_m, 0.012, 0.035);
+        num("HANDS_PINCH_END", p.end_m, 0.025, 0.08);
+        num("HANDS_PINCH_DRAG_OPEN", p.drag_open_m, 0.03, 0.12);
+        num("HANDS_PINCH_DRAG_OPEN_S", p.drag_open_s, 0.0, 1.0);
+        num("HANDS_GRIP_TAKEOVER_S", p.grip_takeover_s, 0.0, 1.0);
+        setting_number("HANDS_PINCH_FIST_CURL", p.fist_curl);
+        p.fist_curl = pinch_fist_curl.value_or(p.fist_curl);
+        p.dip = pinch_dip.value_or(setting("HANDS_PINCH_DIP") == "1");
+        p.begin_m = pinch_begin.value_or(std::min(p.begin_m, p.end_m - 0.008));
+        p.end_m = pinch_end.value_or(p.end_m);
+        return p;
     };
-    num("HANDS_PINCH_BEGIN", pinch_params.begin_m, 0.012, 0.035);
-    num("HANDS_PINCH_END", pinch_params.end_m, 0.025, 0.08);
-    pinch_params.begin_m = std::min(pinch_params.begin_m, pinch_params.end_m - 0.008);
-    num("HANDS_PINCH_DRAG_OPEN", pinch_params.drag_open_m, 0.03, 0.12);
-    num("HANDS_PINCH_DRAG_OPEN_S", pinch_params.drag_open_s, 0.0, 1.0);
-    num("HANDS_GRIP_TAKEOVER_S", pinch_params.grip_takeover_s, 0.0, 1.0);
     GripParams grip_params;
     bool gesture_log = false;   // what the pinch and grip detectors measure, 10 times a second
     double record_for = 120, record_hz = 0;   // record_hz: at most this many sets a second (0: all)
@@ -326,12 +331,12 @@ int main(int argc, char **argv) {
         else if (a == "--int8") int8 = true;
         else if (a == "--no-publish") publish = false;
         else if (a == "--no-gestures") gestures_on = false;
-        else if (a == "--pinch-begin" && more) pinch_params.begin_m = std::atof(argv[++i]);
-        else if (a == "--pinch-end" && more) pinch_params.end_m = std::atof(argv[++i]);
-        else if (a == "--pinch-triangulated") pinch_params.triangulated = true;
-        else if (a == "--pinch-palm-down" && more) pinch_params.palm_down_max = std::atof(argv[++i]);
-        else if (a == "--pinch-dip" && more) pinch_params.dip = std::atoi(argv[++i]) != 0;
-        else if (a == "--pinch-fist-curl" && more) pinch_params.fist_curl = std::atof(argv[++i]);
+        else if (a == "--pinch-begin" && more) pinch_begin = std::atof(argv[++i]);
+        else if (a == "--pinch-end" && more) pinch_end = std::atof(argv[++i]);
+        else if (a == "--pinch-triangulated") pinch_options.triangulated = true;
+        else if (a == "--pinch-palm-down" && more) pinch_options.palm_down_max = std::atof(argv[++i]);
+        else if (a == "--pinch-dip" && more) pinch_dip = std::atoi(argv[++i]) != 0;
+        else if (a == "--pinch-fist-curl" && more) pinch_fist_curl = std::atof(argv[++i]);
         else if (a == "--grip-begin" && more) grip_params.begin = std::atof(argv[++i]);
         else if (a == "--grip-end" && more) grip_params.end = std::atof(argv[++i]);
         else if (a == "--gesture-log") gesture_log = true;
@@ -419,13 +424,18 @@ int main(int argc, char **argv) {
     // exclude each other: each begins only with the thumb nearer its own fingertip (the middle one
     // by 1 cm), and not while the other is down on that hand. A middle pinch also wants the index
     // extended and the hand tracked 5 frames (see PinchParams).
-    PinchParams middle_params = pinch_params;
-    middle_params.finger = 12, middle_params.other_finger = 8, middle_params.other_margin = 0.01;
-    middle_params.extended_finger = 8, middle_params.min_frames = 5;
-    middle_params.dip = false;   // the dip rule is tuned on the index pinch only
-    pinch_params.other_finger = 12;
-    Pinch pinch(pinch_params);
-    Pinch middle(middle_params);
+    Pinch pinch, middle;
+    auto pinch_params = read_pinch_settings();
+    auto configure_pinches = [&] {
+        PinchParams middle_params = pinch_params;
+        middle_params.finger = 12, middle_params.other_finger = 8, middle_params.other_margin = 0.01;
+        middle_params.extended_finger = 8, middle_params.min_frames = 5;
+        middle_params.dip = false;   // index only
+        pinch_params.other_finger = 12;
+        pinch.set_params(pinch_params);
+        middle.set_params(middle_params);
+    };
+    configure_pinches();
     Grip grip(grip_params);
     std::unique_ptr<Recorder> rec;
     uint64_t rec_start = 0, rec_next_ns = 0;   // rec_next_ns: --record-hz's next set, capture clock
@@ -982,15 +992,20 @@ int main(int argc, char **argv) {
         }
         std::fflush(stdout);
     };
+    ft_conf::Watch settings;
     while (!g_stop && (seconds <= 0 || (mono_ns() - start) / 1e9 < seconds)) {
-        if (mono_ns() - t_flag_check > 250'000'000) {
-            t_flag_check = mono_ns();
+        if (settings.Changed(mono_ns())) {
+            pinch_params = read_pinch_settings();
+            configure_pinches();
             const int new_rate = framehands::TrackingHz(setting(framehands::kTrackingRateKey));
             if (tracking_hz != new_rate) {
                 tracking_hz = new_rate;
                 next_ns = 0;
                 if (track) std::printf("tracking rate limit: %d Hz\n", tracking_hz);
             }
+        }
+        if (mono_ns() - t_flag_check > 250'000'000) {
+            t_flag_check = mono_ns();
             const int64_t offset = sleep_offset();
             if (offset - suspend_offset > 250'000'000) {
                 std::printf("resuming: resetting camera timing and pose history\n");

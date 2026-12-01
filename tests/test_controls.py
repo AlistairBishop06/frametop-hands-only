@@ -60,7 +60,10 @@ class ControlTests(unittest.TestCase):
                 yield "preview\tHANDS_PINCH_BEGIN\t0.032\n"
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.032")
                 self.assertEqual(cli.CONFIG.read_text(), saved)
-                ctl.assert_any_call("try-restart", cli.UNITS[1], check=True)
+                ctl.assert_not_called()
+                yield "preview\tHANDS_VIEW_STYLE\tsolid\n"
+                self.assertEqual(cli.config()["HANDS_VIEW_STYLE"], "solid")
+                ctl.assert_not_called()
                 yield "preview\tHANDS_PINCH_BEGIN\t0.5\n"
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.032")
                 yield "cancel\n"
@@ -128,7 +131,7 @@ class ControlTests(unittest.TestCase):
                 cli.advanced_session()
             wait.assert_called_once()
             restarts = [call.args for call in ctl.call_args_list if call.args[0] == "try-restart"]
-            self.assertEqual(restarts, [("try-restart", cli.UNITS[1], cli.UNITS[2])])
+            self.assertEqual(restarts, [("try-restart", cli.UNITS[1])])
             self.assertEqual(cli.read_config(cli.CONFIG)["PERFORMANCE"], "quality")
 
     def test_preview_reload_leaves_time_between_sessions(self):
@@ -152,7 +155,8 @@ class ControlTests(unittest.TestCase):
                     return SimpleNamespace(stdout="start-limit-hit\n" if args[0] == "show" and args[-1] == tracker else "")
 
                 with patch.object(cli, "ctl", side_effect=fake_ctl) as ctl:
-                    cli.refresh_advanced_services({"PERFORMANCE", "HANDS_VIEW_STYLE"}, cli.advanced_options())
+                    cli.refresh_advanced_services({"DEBUG"}, cli.advanced_options())
+                self.assertEqual(ctl.call_args_list[-5].args, ("show", "--property=Result", "--value", cli.UNITS[0]))
                 self.assertEqual(ctl.call_args_list[-4].args, ("show", "--property=Result", "--value", tracker))
                 self.assertEqual(ctl.call_args_list[-3].args, ("show", "--property=Result", "--value", view))
                 self.assertEqual(ctl.call_args_list[-2].args, ("reset-failed", tracker))
@@ -224,7 +228,8 @@ class ControlTests(unittest.TestCase):
             return SimpleNamespace(returncode=0, stderr="")
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp)/"config"), \
              patch.object(cli, "RUN", Path(tmp)/"run"), patch.object(cli, "GAME_PAUSE", Path(tmp)/"run/game-paused"), \
-             patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", return_value=True):
+             patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", return_value=True), \
+             patch.object(cli, "enabled", side_effect=[False, True]):
             self.assertEqual(cli.main(["games-on"]), 0)
             self.assertEqual(cli.config()["PAUSE_IN_GAMES"], "1")
             self.assertIn(("enable", cli.GAME_MONITOR_UNIT), commands)
@@ -243,7 +248,8 @@ class ControlTests(unittest.TestCase):
             commands.append(args)
             return SimpleNamespace(returncode=0, stderr="")
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp)/"config"), \
-             patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", return_value=True):
+             patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "enabled", side_effect=[False, True]), \
+             patch.object(cli, "active", side_effect=lambda unit: unit == "steamvr.service"):
             self.assertEqual(cli.main(["touch-on"]), 0)
             self.assertIn(("enable", cli.UNITS[3]), commands)
             self.assertIn(("start", cli.UNITS[3]), commands)
@@ -275,26 +281,29 @@ class ControlTests(unittest.TestCase):
              patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", return_value=True):
             cli.CONFIG.write_text("GESTURE_INPUT=1\nHANDS_TOUCH=1\n")
             self.assertEqual(cli.main(["touch-off"]), 0)
-            self.assertIn(("enable", cli.UNITS[3]), commands)
-            self.assertIn(("start", cli.UNITS[3]), commands)
-            self.assertNotIn(("stop", cli.UNITS[3]), commands)
+            self.assertEqual(commands, [("is-enabled", "--quiet", cli.UNITS[3])])
 
     def test_interaction_mode_enables_input_and_preserves_game_pause(self):
         commands = []
+        running = {"steamvr.service"}
         def fake_ctl(*args, **_kwargs):
             commands.append(args)
+            if args[0] == "start":
+                running.update(args[1:])
             return SimpleNamespace(returncode=0, stderr="")
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp)/"config"), \
              patch.object(cli, "GAME_PAUSE", Path(tmp)/"game-paused"), \
-             patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", return_value=True):
+             patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", side_effect=running.__contains__):
             cli.CONFIG.write_text("TRACKING=1\nGESTURE_INPUT=0\nHANDS_TOUCH=1\n")
             for mode in ("aim", "touch", "gaze"):
                 commands.clear()
                 self.assertEqual(cli.main(["interaction-mode", mode]), 0)
                 self.assertEqual(cli.config()["HANDS_INTERACTION_MODE"], mode)
                 self.assertIn(cli.UNITS[3], cli.selected())
-                self.assertIn(("start", cli.UNITS[3]), commands)
-                self.assertFalse(any(command[0] in ("restart", "stop") for command in commands))
+                expected = [("is-enabled", "--quiet", cli.UNITS[3])]
+                if mode == "aim":
+                    expected.append(("start", cli.UNITS[3]))
+                self.assertEqual(commands, expected)
             self.assertEqual(cli.main(["interaction-mode", "unknown"]), 1)
             self.assertEqual(cli.config()["HANDS_INTERACTION_MODE"], "gaze")
             self.assertEqual(cli.main(["touch-off"]), 0)
@@ -312,7 +321,8 @@ class ControlTests(unittest.TestCase):
             return SimpleNamespace(returncode=0, stderr="")
         with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp)/"config"), \
              patch.object(cli, "GAME_PAUSE", Path(tmp)/"game-paused"), \
-             patch.object(cli, "ctl", side_effect=fake_ctl), patch.object(cli, "active", return_value=True):
+             patch.object(cli, "ctl", side_effect=fake_ctl), \
+             patch.object(cli, "active", side_effect=lambda unit: unit == "steamvr.service"):
             self.assertNotIn(cli.UNITS[3], cli.selected())
             self.assertEqual(cli.main(["two-fist-menu", "on"]), 0)
             self.assertEqual(cli.config()["HANDS_TWO_FIST_MENU"], "1")
@@ -418,10 +428,10 @@ class ControlTests(unittest.TestCase):
         with patch.object(cli,"ctl", side_effect=fake_ctl):
             with patch.object(cli,"config",return_value={"AUTO_START":"1","TRACKING":"1","AUTO_RECOVER":"1"}):
                 cli.sync_enabled()
-                self.assertIn(("enable",cli.WATCHDOG_UNIT),commands)
+                self.assertTrue(any(cmd == "enable" and cli.WATCHDOG_UNIT in units for cmd, *units in commands))
             commands.clear()
             with patch.object(cli,"config",return_value={"AUTO_START":"0","TRACKING":"1","AUTO_RECOVER":"1"}):
                 cli.sync_enabled()
-                self.assertIn(("disable",cli.WATCHDOG_UNIT),commands)
+                self.assertTrue(any(cmd == "disable" and cli.WATCHDOG_UNIT in units for cmd, *units in commands))
 
 if __name__ == "__main__": unittest.main()

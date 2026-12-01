@@ -100,6 +100,7 @@ class Pinch {
 public:
     explicit Pinch(const PinchParams &p = {}) : p_(p) {}
     const PinchParams &params() const { return p_; }
+    void set_params(const PinchParams &p) { p_ = p; }
     // After each processed set: the hands out of Tracker::step, the tracker's views (for
     // the world landmarks) and the capture time. Hands in `gripping` (their ids) are closed:
     // no pinch begins on them, and one that's down on them ends, as lost.

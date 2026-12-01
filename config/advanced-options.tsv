@@ -1,12 +1,12 @@
 # Tab, key, label, default if absent from default.conf, input, services to reload
 Pointer	HANDS_FLOATING_POINTER	Pointer on floating windows	1	1|0	-
-Pointer	HANDS_PINCH_BEGIN	Pinch start distance (m)	0.025	.012:.035	track
-Pointer	HANDS_PINCH_END	Pinch release distance (m)	0.045	.025:.08	track
-Pointer	HANDS_PINCH_DIP	Detect quick pinch taps	0	0|1	track
-Pointer	HANDS_PINCH_FIST_CURL	Pinch fist guard (curl)	1.2	0:3.2	track
-Pointer	HANDS_PINCH_DRAG_OPEN	Drag release distance (m)	0.065	.03:.12	track
-Pointer	HANDS_PINCH_DRAG_OPEN_S	Drag release delay (s)	0.2	0:1	track
-Pointer	HANDS_GRIP_TAKEOVER_S	Grip takeover window (s)	0.1	0:1	track
+Pointer	HANDS_PINCH_BEGIN	Pinch start distance (m)	0.025	.012:.035	-
+Pointer	HANDS_PINCH_END	Pinch release distance (m)	0.045	.025:.08	-
+Pointer	HANDS_PINCH_DIP	Detect quick pinch taps	0	0|1	-
+Pointer	HANDS_PINCH_FIST_CURL	Pinch fist guard (curl)	1.2	0:3.2	-
+Pointer	HANDS_PINCH_DRAG_OPEN	Drag release distance (m)	0.065	.03:.12	-
+Pointer	HANDS_PINCH_DRAG_OPEN_S	Drag release delay (s)	0.2	0:1	-
+Pointer	HANDS_GRIP_TAKEOVER_S	Grip takeover window (s)	0.1	0:1	-
 Pointer	HANDS_TOUCH_OVERLAY_KEYS	Extra Direct Touch overlay keys		text	-
 Tracking	PERFORMANCE	Performance preset	balanced	balanced|quality|power	track
 Tracking	HANDS_BACKEND	Tracking backend	mercury	mercury|legacy	track
@@ -25,11 +25,11 @@ Cameras	HANDS_BRIGHT_OFF	Return to dim mode (luma)	25	0:255	track
 Cameras	HANDS_SWAP_SIDES	Swap side cameras	auto	auto|0|1	track
 Cameras	HANDS_COLOR_LEFT	Left colour camera	color_video0	color_video0|color_video3	track
 Cameras	HANDS_COLOR_CROP	Colour camera crop	subtract	subtract|none	track
-Visuals	HANDS_VIEW_STYLE	Hand overlay style	ghost	ghost|solid	view
-Visuals	HANDS_VIEW_ROOMVIEW	Draw hands over Room View	1	1|0	view
-Visuals	HANDS_ROOMVIEW	Room View detection	auto	auto|on|off	view
-Visuals	HANDS_VIEW_SMOOTH	Interpolate the hand overlay	1	1|0	view
-Visuals	HANDS_VIEW_HOLD	Hold a lost hand overlay (s)	3	0:30	view
+Visuals	HANDS_VIEW_STYLE	Hand overlay style	ghost	ghost|solid	-
+Visuals	HANDS_VIEW_ROOMVIEW	Draw hands over Room View	1	1|0	-
+Visuals	HANDS_ROOMVIEW	Room View detection	auto	auto|on|off	-
+Visuals	HANDS_VIEW_SMOOTH	Interpolate the hand overlay	1	1|0	-
+Visuals	HANDS_VIEW_HOLD	Hold a lost hand overlay (s)	3	0:30	-
 System	AUTO_RECOVER	Automatically recover stalled tracking	1	1|0	watchdog
 System	DEBUG	Verbose service diagnostics	0	0|1	camd,track,view
 System	HANDS_TOUCH_DEBUG	Direct Touch diagnostics	0	0|1	-

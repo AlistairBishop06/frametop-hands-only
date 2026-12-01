@@ -96,7 +96,7 @@ class FrameHandsTest(unittest.TestCase):
         with patch.object(cli, "config", return_value={"TRACKING": "0", "AUTO_START": "0"}),              patch.object(cli, "ctl", side_effect=fake_ctl):
             cli.sync_enabled()
         self.assertIn(("enable", cli.DASHBOARD_UNIT), actions)
-        self.assertIn(("disable", cli.UNITS[1]), actions)
+        self.assertTrue(any(cmd == "disable" and cli.UNITS[1] in units for cmd, *units in actions))
 
 
     def test_dashboard_is_registered_but_not_autolaunched(self):

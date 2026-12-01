@@ -108,23 +108,34 @@ def tracker_args():
 
 
 def sync_enabled():
-    wanted = selected() if config().get("AUTO_START", "1") != "0" else ()
+    cfg = config()
+    wanted = list(selected()) if cfg.get("AUTO_START", "1") != "0" else []
+    if wanted and cfg.get("AUTO_RECOVER", "1") != "0":
+        wanted.append(WATCHDOG_UNIT)
+    if cfg.get("PAUSE_IN_GAMES", "0") == "1":
+        wanted.append(GAME_MONITOR_UNIT)
     # Dashboard remains available even when tracking/autostart is switched off.
-    for unit in (*UNITS, DASHBOARD_UNIT, WATCHDOG_UNIT, GAME_MONITOR_UNIT):
-        use_watchdog = unit == WATCHDOG_UNIT and config().get("AUTO_RECOVER", "1") != "0"
-        use_monitor = unit == GAME_MONITOR_UNIT and config().get("PAUSE_IN_GAMES", "0") == "1"
-        cmd = "enable" if (unit == DASHBOARD_UNIT or use_monitor or (use_watchdog and bool(wanted)) or unit in wanted) else "disable"
-        result = ctl(cmd, unit)
-        if result.returncode:
-            raise RuntimeError(result.stderr.strip() or f"systemctl {cmd} {unit} failed")
+    wanted.append(DASHBOARD_UNIT)
+    unwanted = tuple(unit for unit in (*UNITS, WATCHDOG_UNIT, GAME_MONITOR_UNIT) if unit not in wanted)
+    ctl("enable", *wanted, check=True)
+    if unwanted:
+        ctl("disable", *unwanted, check=True)
+
+
+def sync_unit_enabled(unit, wanted):
+    if enabled(unit) != wanted:
+        ctl("enable" if wanted else "disable", unit, check=True)
 
 
 def sync_input_service():
-    sync_enabled()
-    if UNITS[3] not in selected():
-        ctl("stop", UNITS[3], check=True)
-    elif config().get("AUTO_START", "1") != "0" and active("steamvr.service") and not GAME_PAUSE.exists():
-        ctl("start", UNITS[3], check=True)
+    unit = UNITS[3]
+    wanted = unit in selected()
+    auto = config().get("AUTO_START", "1") != "0"
+    sync_unit_enabled(unit, wanted and auto)
+    if not wanted:
+        ctl("stop", unit, check=True)
+    elif auto and not GAME_PAUSE.exists() and not active(unit) and active("steamvr.service"):
+        ctl("start", unit, check=True)
 
 
 def advanced_options():
@@ -198,14 +209,14 @@ def refresh_advanced_services(changed, options):
     services = tuple(unit for name, unit in zip(("camd", "track", "view"), UNITS) if name in impacts)
     if "watchdog" not in impacts and (not services or GAME_PAUSE.exists()):
         return
-    wait_for_preview_reload()
-    if not active("steamvr.service"):
-        return
     if "watchdog" in impacts:
         recover = config().get("AUTO_RECOVER", "1") != "0"
         wanted = config().get("AUTO_START", "1") != "0" and bool(selected())
         ctl("start" if recover and wanted else "stop", WATCHDOG_UNIT, check=True)
     if services and not GAME_PAUSE.exists():
+        wait_for_preview_reload()
+        if GAME_PAUSE.exists() or not active("steamvr.service"):
+            return
         try:
             ctl("try-restart", *services, check=True)
         except subprocess.CalledProcessError:
@@ -533,7 +544,7 @@ def main(argv=None):
         elif cmd in ("games-on", "games-off"):
             on = cmd == "games-on"
             set_config("PAUSE_IN_GAMES", "1" if on else "0")
-            sync_enabled()
+            sync_unit_enabled(GAME_MONITOR_UNIT, on)
             if on and active("steamvr.service"):
                 ctl("start", GAME_MONITOR_UNIT, check=True)
             if not on:
@@ -573,10 +584,12 @@ def main(argv=None):
         elif cmd in ("visuals-on", "visuals-off"):
             on = cmd == "visuals-on"
             set_config("RENDER", "1" if on else "0")
-            sync_enabled()
+            auto = config().get("AUTO_START", "1") != "0"
+            wanted = UNITS[2] in selected() and auto
+            sync_unit_enabled(UNITS[2], wanted)
             if not on:
                 ctl("stop", UNITS[2], check=True)
-            elif config().get("AUTO_START", "1") != "0" and UNITS[2] in selected() and active("steamvr.service") and not GAME_PAUSE.exists():
+            elif wanted and not GAME_PAUSE.exists() and active("steamvr.service"):
                 ctl("start", UNITS[2], check=True)
             print("Hand visuals:", "on" if on else "off")
         elif cmd == "smoothness":

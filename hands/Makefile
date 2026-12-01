@@ -24,7 +24,9 @@ LDFLAGS  ?= -static
 
 CAMD  = camd/camd.c camd/tp.c camd/xrcams.c
 TRACK = track/calib.cpp track/nets.cpp track/tracker.cpp track/io.cpp track/record.cpp track/pinch.cpp track/sides.cpp track/skeleton.cpp track/flagbuf.cpp
+TRACK_OBJ = $(TRACK:track/%.cpp=build/obj/%.o)
 HDR   = $(wildcard track/*.h) camd/fhring.h include/fh_hands.h include/fh_gestures.h ../config/ft_conf.h ../config/hand_calibration.h ../config/tracking_rate.h
+TRACK_LIBS = $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
 
 all: build/fh-camd build/fh-hands
 
@@ -32,25 +34,29 @@ build/fh-camd: $(CAMD) camd/tp.h camd/xrcams.h camd/fhring.h ../config/ft_conf.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -static -o $@ $(CAMD) -lm
 
-build/fh-hands: track/main.cpp track/mercury.cpp mercury/engine.h $(TRACK) $(HDR) $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
-	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $(filter-out -static,$(LDFLAGS)) -o $@ track/main.cpp track/mercury.cpp $(TRACK) $(LDLIBS) -ldl
+build/obj/%.o: track/%.cpp $(HDR) $(TRACK_LIBS)
+	@mkdir -p build/obj
+	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-build/sides-test: tests/sides_test.cpp $(TRACK) $(HDR) $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
+build/fh-hands: track/main.cpp track/mercury.cpp mercury/engine.h $(TRACK_OBJ) $(HDR) $(TRACK_LIBS)
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/sides_test.cpp $(TRACK) $(LDLIBS)
+	$(CXX) $(CXXFLAGS) $(filter-out -static,$(LDFLAGS)) -o $@ track/main.cpp track/mercury.cpp $(TRACK_OBJ) $(LDLIBS) -ldl
+
+build/sides-test: tests/sides_test.cpp $(TRACK_OBJ) $(HDR) $(TRACK_LIBS)
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/sides_test.cpp $(TRACK_OBJ) $(LDLIBS)
 
 build/skeleton-test: tests/skeleton_test.cpp track/skeleton.cpp track/skeleton.h track/geom.h track/guided_calibration.h ../config/hand_calibration.h
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/skeleton_test.cpp track/skeleton.cpp
 
-build/pinch-test: tests/pinch_test.cpp $(TRACK) $(HDR) $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
+build/pinch-test: tests/pinch_test.cpp $(TRACK_OBJ) $(HDR) $(TRACK_LIBS)
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/pinch_test.cpp $(TRACK) $(LDLIBS)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/pinch_test.cpp $(TRACK_OBJ) $(LDLIBS)
 
-build/flagbuf-test: tests/flagbuf_test.cpp $(TRACK) $(HDR) $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
+build/flagbuf-test: tests/flagbuf_test.cpp $(TRACK_OBJ) $(HDR) $(TRACK_LIBS)
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/flagbuf_test.cpp $(TRACK) $(LDLIBS)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/flagbuf_test.cpp $(TRACK_OBJ) $(LDLIBS)
 
 build/shm-test: tests/shm_test.cpp include/fh_shm.hpp
 	@mkdir -p build
@@ -105,5 +111,6 @@ build/jsoncpp/install/lib/libjsoncpp.a:
 
 clean:
 	rm -f build/fh-camd build/fh-hands build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test
+	rm -f $(TRACK_OBJ)
 
 .PHONY: all check clean

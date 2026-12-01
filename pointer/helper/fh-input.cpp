@@ -557,7 +557,8 @@ int main() {
         return std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
     };
     int smoothness = pointerSmoothness();
-    int64_t nextSettings = 0;
+    ft_conf::Watch settings;
+    auto extraOverlayKeys = handcut::Setting("HANDS_TOUCH_OVERLAY_KEYS", "");
     int64_t nextOverlayScan = 0;
     int64_t nextGazeScene = 0;
     int64_t nextGazeSurfaces = 0;
@@ -683,8 +684,7 @@ int main() {
                 nextGazeSurfaces = 0;
             }
         }
-        if (now >= nextSettings) {
-            nextSettings = now + 750'000'000ll;
+        if (settings.Changed(now)) {
             floatPointer = handcut::Setting("HANDS_FLOATING_POINTER", "1") != "0";
             const auto selection = ReadInteractionMode();
             const bool newInteraction = framehands::InteractionEnabled();
@@ -704,6 +704,11 @@ int main() {
             touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
             debug = handcut::Setting("DEBUG", "0") == "1";
             smoothness = pointerSmoothness();
+            auto extra = handcut::Setting("HANDS_TOUCH_OVERLAY_KEYS", "");
+            if (extra != extraOverlayKeys) {
+                extraOverlayKeys = std::move(extra);
+                nextOverlayScan = 0;
+            }
             const auto source = framehands::ReadGazeSource();
             if (source != gazeSource) {
                 gazeSource = source;
