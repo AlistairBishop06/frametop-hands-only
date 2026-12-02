@@ -196,7 +196,9 @@ int main() {
         CHECK(sample.progress() > 0.5 && sample.progress() < 1);
 
         q[9] = 0;
-        Skeleton::pose(truth, 1, angled, wrist, q, pts, frames);
+        // After the tilted view is established, a finger visible best in the
+        // original view can finish its measurements there.
+        Skeleton::pose(truth, 1, rotation, wrist, q, pts, frames);
         for (int i = 0; i < Calibration::kSettle; ++i)
             sk.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
         CHECK(sample.settled() == 1 && sample.progress() == 1);
@@ -210,6 +212,9 @@ int main() {
         CHECK(fresh.calibration(1).settled() == 1);
         const Shape saved = fresh.shape(1, 1.0);
         for (int b = 0; b < 20; ++b) CHECK(std::abs(saved.len[b] - truth.len[b]) < 0.00001);
+        Skeleton::pose(Skeleton::canonical(1.12), 1, rotation, wrist, q, pts, frames);
+        fresh.update(right, pts, true, 0.95, 2, 0.001, nullptr, {}, 1, ns += 33'000'000);
+        CHECK(fresh.shape(1, 1.0).len[8] == saved.len[8]); // a stored fit stays fixed
         std::istringstream invalid("0 0 0\n");
         CHECK(!loaded.load(invalid) && loaded.settled() == 1);
         fresh.use_calibration({}, {});
@@ -236,7 +241,15 @@ int main() {
         };
         Skeleton sk;
         hand_calibration::Session session(sk, runtime, profile);
-        CHECK(hand_calibration::Write(request, std::to_string(token) + " capture\n"));
+        CHECK(!hand_calibration::InputPaused(request, status, now));
+        CHECK(hand_calibration::Write(request, std::to_string(token) + " capture 1\n"));
+        CHECK(!hand_calibration::InputPaused(request, status, now));
+        CHECK(hand_calibration::Write(request, std::to_string(token) + " capture " + std::to_string(getpid()) + "\n"));
+        CHECK(hand_calibration::Write(status, std::to_string(token - 1) + " saved 0\n"));
+        CHECK(hand_calibration::InputPaused(request, status, now));
+        CHECK(std::filesystem::remove(request));
+        CHECK(!hand_calibration::InputPaused(request, status, now));
+        CHECK(hand_calibration::Write(request, std::to_string(token) + " capture " + std::to_string(getpid()) + "\n"));
         session.Poll(now);
         check_status("left_prepare", 3, 3);
         CHECK(!sk.capturing_calibration());
@@ -260,6 +273,7 @@ int main() {
             }
             if (!right) {
                 check_status("switch", 100, 100);
+                CHECK(hand_calibration::InputPaused(request, status, now));
                 CHECK(!sk.capturing_calibration() && !std::filesystem::exists(profile));
                 session.Poll(now += 10'000'000'000);
                 check_status("switch", 100, 100);
@@ -274,6 +288,8 @@ int main() {
             }
         }
         check_status("saved", 0, 0);
+        CHECK(!hand_calibration::InputPaused(request, status, now));
+        CHECK(!hand_calibration::InputPaused(request, status, token + hand_calibration::kTimeoutNs));
         Skeleton restored;
         hand_calibration::Session restart(restored, runtime, profile);
         CHECK(restored.calibration(-1).settled() == 1 && restored.calibration(1).settled() == 1);

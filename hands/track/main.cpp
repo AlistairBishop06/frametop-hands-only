@@ -642,7 +642,7 @@ int main(int argc, char **argv) {
     if (publish) handCalibration.emplace(tracker.skeleton());
     uint64_t next_acquisition_ns = 0;
     int acquisition_sets = 0;
-    int pair_votes = 0;
+    fh_frames::PairPreference pair_preference;
     bool sides_changed = false;
     std::map<std::string, std::vector<uint8_t>> pixels;
     // A mono set is the side pair's newer frames (all the mono cameras' without both sides) with
@@ -753,7 +753,7 @@ int main(int argc, char **argv) {
     double mono_delay_ns = -1;
     const auto reset_capture = [&] {
         next_ns = next_acquisition_ns = last_capture_ns = 0;
-        pair_votes = 0;
+        pair_preference = {};
         prev_t0 = prev_t1 = 0;
         mono_delay_ns = -1;
         tracker.reset_stream();
@@ -874,7 +874,7 @@ int main(int argc, char **argv) {
         follow_in_step = false;
         follow_rate = 0;
         prev_t0 = prev_t1 = next_ns = next_acquisition_ns = 0;
-        pair_votes = 0;
+        pair_preference = {};
         std::printf("camera timing recovery: using the %s pair\n", upper ? "upper" : "side");
         std::fflush(stdout);
     };
@@ -1049,7 +1049,7 @@ int main(int argc, char **argv) {
                 std::fflush(stdout);
                 if (parked) {
                     if (mercury) mercury->reset();
-                    pair_votes = 0;
+                    pair_preference = {};
                     // the hands are gone for every reader, and a gesture down ends, as lost
                     pub.write({}, mono_ns());
                     if (gestures_on) {
@@ -1301,6 +1301,7 @@ int main(int argc, char **argv) {
             if (sides_changed) {
                 // Do not reuse regions or velocities learned with the two images exchanged.
                 mercury->remove_pair(side_stereo);
+                pair_preference = {};
                 sides_changed = false;
             }
             // Use the Frame's measured stereo landmarks for calibration. A pose
@@ -1313,17 +1314,27 @@ int main(int argc, char **argv) {
                     return images.count(pair[0]) && images.count(pair[1]);
                 };
                 const auto score = [&](const Mercury::Pair &pair) {
-                    return std::count_if(observations.begin(), observations.end(), [&](const Seen &view) {
-                        return view.cam == pair[0] || view.cam == pair[1];
-                    });
+                    int visible = 0, stereo = 0;
+                    for (const Hand *hand : acquired) {
+                        unsigned mask = 0;
+                        for (const Seen &view : observations) {
+                            if (view.hand != hand->id || view.lm.presence < 0.5) continue;
+                            if (view.cam == pair[0]) mask |= 1;
+                            if (view.cam == pair[1]) mask |= 2;
+                        }
+                        visible += mask != 0;
+                        stereo += mask == 3;
+                    }
+                    return std::pair{visible, stereo};
                 };
                 const auto &other = mono_stereo == side_stereo ? upper_stereo : side_stereo;
-                const bool better = present(other) && (!present(mono_stereo) ||
-                    (mercury->hand_count() == 0 && score(other) > score(mono_stereo)));
-                pair_votes = better ? std::min(pair_votes + 1, 2) : 0;
-                if (pair_votes >= 2 && mercury->add_pair(other, used)) {
+                const auto current_score = score(mono_stereo), other_score = score(other);
+                const bool better = other_score.first > std::max(current_score.first, int(mercury->hand_count())) ||
+                                    (mercury->hand_count() == 0 && other_score > current_score);
+                if (pair_preference.choose_other(tmin, present(mono_stereo), present(other), search, better) &&
+                    mercury->add_pair(other, used)) {
                     mono_stereo = other;
-                    pair_votes = 0;
+                    pair_preference = {};
                     std::printf("Mercury stereo pair: %s / %s\n", other[0].c_str(), other[1].c_str());
                 }
             }

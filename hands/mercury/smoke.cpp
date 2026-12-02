@@ -32,13 +32,19 @@ int main(int argc, char **argv) {
         } else {
             // Replay a hand visible exclusively to the left camera.
             const MercuryFrame one_visible[]{{hand.data(), 320, 240, 320}, frame};
-            bool acquired = false, warming = false;
-            for (int i = 0; ok && i < 5; ++i) {
-                ok = fh_mercury_track_v4(tracker, one_visible, 1'066'666'666 + i * 33'333'333, nullptr, nullptr, poses);
-                warming = warming || poses[0].warming || poses[1].warming;
-                acquired = acquired || poses[0].views == 1 || poses[1].views == 1;
-            }
-            ok = ok && warming && acquired;
+            const auto acquire = [&](int64_t first) {
+                bool acquired = false, warming = false;
+                for (int i = 0; i < 5; ++i) {
+                    if (!fh_mercury_track_v4(tracker, one_visible, first + i * 33'333'333, nullptr, nullptr, poses))
+                        return false;
+                    warming = warming || poses[0].warming || poses[1].warming;
+                    acquired = acquired || poses[0].views == 1 || poses[1].views == 1;
+                }
+                return warming && acquired;
+            };
+            ok = acquire(1'066'666'666) &&
+                 fh_mercury_track_v4(tracker, valid, 1'500'000'000, nullptr, nullptr, poses) &&
+                 !poses[0].views && !poses[1].views && acquire(1'533'333'333);
         }
     }
     fh_mercury_destroy(tracker);
@@ -47,5 +53,5 @@ int main(int argc, char **argv) {
         return 1;
     }
     std::puts("Mercury loaded both models, rejected a mismatched pair and processed a blank stereo frame.");
-    if (argc == 3) std::puts("Mercury also acquired a hand visible to just one of the cameras.");
+    if (argc == 3) std::puts("Mercury acquired a one-camera hand and reacquired it after a tracking gap.");
 }

@@ -1,0 +1,222 @@
+--- a/src/xrt/tracking/hand/mercury/hg_sync.hpp
++++ b/src/xrt/tracking/hand/mercury/hg_sync.hpp
+@@ -222,12 +222,14 @@
+
+ struct hand_size_refinement
+ {
+-	int num_hands;
+-	float out_hand_size;
+-	float out_hand_confidence;
+-	float hand_size_refinement_schedule_x = 0;
+-	float hand_size_refinement_schedule_y = 0;
+-	bool optimizing = true;
++	static constexpr float settle_evidence = 100.0f;
++	float size = STANDARD_HAND_SIZE;
++	float evidence = 0.0f;
++
++	bool learning(float calibrated_size) const
++	{
++		return calibrated_size <= 0 && evidence < settle_evidence;
++	}
+ };
+
+ struct model_output_visualizers
+@@ -324,8 +326,7 @@
+
+ 	int detection_counter = 0;
+
+-	struct hand_size_refinement refinement = {};
+-	float target_hand_size = STANDARD_HAND_SIZE;
++	struct hand_size_refinement refinement[2] = {};
+
+
+ 	xrt_frame *debug_frame;
+--- a/src/xrt/tracking/hand/mercury/hg_sync.cpp
++++ b/src/xrt/tracking/hand/mercury/hg_sync.cpp
+@@ -355,9 +355,9 @@
+ 		hgt->tuneable_values.new_user_event = false;
+ 		hgt->hand_seen_before[0] = false;
+ 		hgt->hand_seen_before[1] = false;
+-		hgt->refinement.hand_size_refinement_schedule_x = 0;
+-		hgt->refinement.optimizing = true;
+-		hgt->target_hand_size = STANDARD_HAND_SIZE;
++		for (auto &hand : hgt->refinement) {
++			hand = {};
++		}
+ 	}
+ }
+
+@@ -410,7 +410,15 @@
+ 	size_t active_camera = hgt->detection_counter++ % 2;
+
+
+-	if (hgt->tuneable_values.always_run_detection_model || hgt->refinement.optimizing ||
++	const bool reacquiring = !hgt->last_frame_hand_detected[0] && !hgt->last_frame_hand_detected[1];
++	bool learning_size = false;
++	for (int hand = 0; hand < 2; ++hand) {
++		if ((reacquiring || hgt->last_frame_hand_detected[hand]) &&
++		    hgt->refinement[hand].learning(hgt->external_hand_sizes[hand])) {
++			learning_size = hgt->tuneable_values.optimize_hand_size;
++		}
++	}
++	if (hgt->tuneable_values.always_run_detection_model || learning_size ||
+ 	    hgt->tuneable_values.detection_model_in_both_views) {
+ 		u_worker_group_push(hgt->group, run_hand_detection, &infos[0]);
+ 		u_worker_group_push(hgt->group, run_hand_detection, &infos[1]);
+@@ -851,49 +859,6 @@
+ 	}
+ 	u_worker_group_wait_all(hgt->group);
+
+-	// Spaghetti logic for optimizing hand size
+-	bool any_hands_are_only_visible_in_one_view = false;
+-
+-	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+-		any_hands_are_only_visible_in_one_view =                             //
+-		    any_hands_are_only_visible_in_one_view ||                        //
+-		    (hgt->views[0].regions_of_interest_this_frame[hand_idx].found != //
+-		     hgt->views[1].regions_of_interest_this_frame[hand_idx].found);
+-	}
+-
+-	constexpr float mul_max = 1.0;
+-	constexpr float frame_max = 100;
+-	bool optimize_hand_size;
+-
+-	if ((hgt->refinement.hand_size_refinement_schedule_x > frame_max)) {
+-		hgt->refinement.hand_size_refinement_schedule_y = mul_max;
+-		optimize_hand_size = false;
+-		hgt->refinement.optimizing = false;
+-	} else {
+-		hgt->refinement.hand_size_refinement_schedule_y =
+-		    powf((hgt->refinement.hand_size_refinement_schedule_x / frame_max), 2) * mul_max;
+-		optimize_hand_size = true;
+-		hgt->refinement.optimizing = true;
+-	}
+-
+-	if (any_hands_are_only_visible_in_one_view) {
+-		optimize_hand_size = false;
+-	}
+-
+-
+-	// if either hand was not visible before the last new-user event but is visible now, reset the schedule
+-	// a bit.
+-	if ((hgt->this_frame_hand_detected[0] && !hgt->hand_seen_before[0]) ||
+-	    (hgt->this_frame_hand_detected[1] && !hgt->hand_seen_before[1])) {
+-		hgt->refinement.hand_size_refinement_schedule_x =
+-		    std::min(hgt->refinement.hand_size_refinement_schedule_x, frame_max / 2);
+-	}
+-
+-	optimize_hand_size = optimize_hand_size && hgt->tuneable_values.optimize_hand_size;
+-
+-	int num_hands = 0;
+-	float avg_hand_size = 0;
+-
+ 	// Dispatch the optimizers!
+ 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+ 		bool visible = false;
+@@ -950,6 +915,10 @@
+
+
+ 		const float calibrated_size = hgt->external_hand_sizes[hand_idx];
++		auto &size = hgt->refinement[hand_idx];
++		const bool learn = stereo && hgt->tuneable_values.optimize_hand_size && size.learning(calibrated_size);
++		const float target_size = calibrated_size > 0 ? calibrated_size : size.size;
++		const float size_progress = size.evidence / hand_size_refinement::settle_evidence;
+ 		float out_hand_size;
+
+ 		//!@todo optimize: We can have one of these on each thread
+@@ -958,9 +927,9 @@
+ 		                  hgt->keypoint_outputs[hand_idx],          //
+ 		                  !hgt->last_frame_hand_detected[hand_idx], //
+ 		                  smoothing_factor,
+-		                  optimize_hand_size && stereo && calibrated_size <= 0, //
+-		                  calibrated_size > 0 ? calibrated_size : hgt->target_hand_size, //
+-		                  hgt->refinement.hand_size_refinement_schedule_y, //
++		                  learn,                 //
++		                  target_size,           //
++		                  size_progress * size_progress, //
+ 		                  hgt->tuneable_values.amt_use_depth.val,
+ 		                  *put_in_set,   //
+ 		                  out_hand_size, //
+@@ -981,12 +950,14 @@
+ 		}
+
+
+-		avg_hand_size += out_hand_size;
+-		num_hands++;
+-
+-		if (!any_hands_are_only_visible_in_one_view && stereo) {
+-			hgt->refinement.hand_size_refinement_schedule_x +=
+-			    hand_confidence_value(reprojection_error, hgt->keypoint_outputs[hand_idx]);
++		// Only this hand's accepted stereo fit can update its size prior.
++		if (learn && out_hand_size >= MIN_HAND_SIZE && out_hand_size <= MAX_HAND_SIZE) {
++			const float confidence = std::clamp(
++			    hand_confidence_value(reprojection_error, hgt->keypoint_outputs[hand_idx]), 0.0f, 1.0f);
++			if (confidence > 0.0f) {
++				size.size += (out_hand_size - size.size) * (0.2f * confidence);
++				size.evidence = std::min(hand_size_refinement::settle_evidence, size.evidence + confidence);
++			}
+ 		}
+
+ 		u_hand_joints_apply_joint_width(put_in_set);
+@@ -1016,11 +987,6 @@
+ 	// Push our timestamp back as well
+ 	hgt->history_timestamps.push_back(hgt->current_frame_timestamp);
+
+-	// More hand-size-optimization spaghetti
+-	if (num_hands > 0) {
+-		hgt->target_hand_size = (float)avg_hand_size / (float)num_hands;
+-	}
+-
+ 	// State tracker tweaks
+ 	for (int hand_idx = 0; hand_idx < 2; hand_idx++) {
+ 		out_xrt_hands[hand_idx]->is_active = hgt->this_frame_hand_detected[hand_idx];
+@@ -1147,9 +1113,10 @@
+ 	u_var_add_ro_f32(hgt, &hgt->ft_widget.fps, "FPS!");
+ 	u_var_add_f32_timing(hgt, hgt->ft_widget.debug_var, "Frame timing!");
+
+-	u_var_add_f32(hgt, &hgt->target_hand_size, "Hand size (Meters between wrist and middle-proximal joint)");
+-	u_var_add_ro_f32(hgt, &hgt->refinement.hand_size_refinement_schedule_x, "Schedule (X value)");
+-	u_var_add_ro_f32(hgt, &hgt->refinement.hand_size_refinement_schedule_y, "Schedule (Y value)");
++	u_var_add_ro_f32(hgt, &hgt->refinement[0].size, "Left hand size (m)");
++	u_var_add_ro_f32(hgt, &hgt->refinement[1].size, "Right hand size (m)");
++	u_var_add_ro_f32(hgt, &hgt->refinement[0].evidence, "Left hand size evidence");
++	u_var_add_ro_f32(hgt, &hgt->refinement[1].evidence, "Right hand size evidence");
+
+
+ 	u_var_add_bool(hgt, &hgt->tuneable_values.new_user_event, "Estimate hand sizes");
+--- a/src/xrt/tracking/hand/mercury/kine_lm/lm_main.cpp
++++ b/src/xrt/tracking/hand/mercury/kine_lm/lm_main.cpp
+@@ -970,11 +970,12 @@
+ 	state.smoothing_factor = smoothing_factor;
+
+ 	if (hand_was_untracked_last_frame) {
++		// A new track starts without temporal residuals. Both the residual
++		// allocation and the cost function must see the same first-frame state.
++		state.first_frame = true;
+ 		xrt_pose blah = XRT_POSE_IDENTITY;
+ 		hand_init_guess(observation, target_hand_size, state.left_in_right, blah);
+ 		OptimizerHandInit(state.last_frame, state.this_frame_pre_rotation);
+-		OptimizerHandPackIntoVector(state.last_frame, state.optimize_hand_size,
+-		                            state.TinyOptimizerInput.data());
+ 		if (blah.position.z > 0.05) {
+ 			LM_WARN(state, "Initial position guess was too close to camera! Z axis was %f m",
+ 			        blah.position.z);
+@@ -1002,11 +1003,18 @@
+ 		}
+ 	}
+
++	const bool repack = hand_was_untracked_last_frame || state.optimize_hand_size != optimize_hand_size;
+ 	state.optimize_hand_size = optimize_hand_size;
+ 	state.target_hand_size = target_hand_size;
+ 	state.hand_size_err_mul = hand_size_err_mul;
+ 	state.depth_err_mul = amt_use_depth;
+
++	if (repack) {
++		// The extra size parameter must be seeded from this hand's prior
++		// when stereo returns after a fixed-size monocular fit.
++		state.last_frame.hand_size = std::clamp(target_hand_size, MIN_HAND_SIZE, MAX_HAND_SIZE);
++		OptimizerHandPackIntoVector(state.last_frame, optimize_hand_size, state.TinyOptimizerInput.data());
++	}
+ 	state.use_stability = !state.first_frame;
+
+ 	state.observation = &observation;

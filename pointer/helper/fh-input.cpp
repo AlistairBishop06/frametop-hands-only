@@ -1,6 +1,7 @@
 // Dashboard and undocked-panel pointer. The SteamVR driver remains disconnected
 // until a bare hand is available for overlay input; no game input is synthesized.
 #include "../../config/ftsock.h"
+#include "../../config/hand_calibration.h"
 #include "../../config/interaction_mode.h"
 #include "../../renderer/handcut.h"
 #include "gaze_pointer.h"
@@ -590,6 +591,11 @@ int main() {
     int64_t grabLockAt = 0;
     int64_t menuRequestedAt = 0, menuPressedAt = 0;
     bool menuButtonDown = false;
+    const auto calibrationRequest = hand_calibration::Runtime() / "hand-calibration-request";
+    const auto calibrationStatus = hand_calibration::Runtime() / "hand-calibration-status";
+    bool calibrationPaused = false;
+    bool touchNeedsClear = false;
+    int64_t calibrationEndedAt = 0;
     auto releaseGrabLock = [&] {
         if (grabLockAt) {
             Send(fd, "btn grab_lock 0");
@@ -683,6 +689,21 @@ int main() {
             } else if (event.eventType == vr::VREvent_OverlayHidden) {
                 nextGazeSurfaces = 0;
             }
+        }
+        if (hand_calibration::InputPaused(calibrationRequest, calibrationStatus, now)) {
+            if (!calibrationPaused) {
+                stopMenu();
+                resetInteraction();
+                Send(fd, "hide");
+                menuGesture = {};
+                calibrationPaused = true;
+            }
+            continue;
+        }
+        if (calibrationPaused) {
+            calibrationPaused = false;
+            calibrationEndedAt = now;
+            touchNeedsClear = true;
         }
         if (settings.Changed(now)) {
             floatPointer = handcut::Setting("HANDS_FLOATING_POINTER", "1") != "0";
@@ -814,7 +835,8 @@ int main() {
             for (int s = 0; s < 2; ++s) {
                 const auto &g = hands.pinch(s);
                 bool eligible = false;
-                if (measured[s] && measured[s]->id == g.handId && g.tracked && !g.lost && !hands.grip(s).down) {
+                if (measured[s] && measured[s]->id == g.handId && g.tracked && !g.lost && !hands.grip(s).down &&
+                    g.beginNs > calibrationEndedAt) {
                     const V knuckle = (Point(measured[s]->p[5]) + Point(measured[s]->p[9])) * 0.5;
                     const V offset = knuckle - head->origin;
                     eligible = offset.y > -0.50 && Dot(offset, head->direction) > 0.15;
@@ -892,7 +914,7 @@ int main() {
             const auto &g = hands.pinch(s);
             if (g.begins != begins[s]) {
                 begins[s] = g.begins;
-                if (ready[s] && !pressed && g.handId == measured[s]->id) {
+                if (ready[s] && !pressed && g.handId == measured[s]->id && g.beginNs > calibrationEndedAt) {
                     pending[s] = now;
                     pendingHand[s] = g.handId;
                     if (s == owner && sentHandId == g.handId && sentAt && now - sentAt < kAimLossHoldNs) {
@@ -1088,6 +1110,8 @@ int main() {
                 // Mono depth can be several centimetres wrong; keep the ray,
                 // but require stereo for physical contact with an overlay.
                 if (!h.stereo) touching = false;
+                if (touchOn && h.stereo && tipRange > 0.12 && !g.down && !grabPose && !touching &&
+                    sample.captureNs > calibrationEndedAt) touchNeedsClear = false;
                 if (touchOn && touchDebug && now >= nextTouchReport) {
                     nextTouchReport = now + 1'000'000'000ll;
                     std::fprintf(stderr,
@@ -1147,7 +1171,8 @@ int main() {
                 sentLaser = laser; sentAt = now; sentHandId = touchAim ? 0 : sample.id;
                 showPointer(owner, now);
                 if (!holdingRelease) claimPointer(now);
-                if (!holdingRelease && showing && !pressed && !grabLockAt && touchOn && touching && now >= touchReleaseAt) {
+                if (!holdingRelease && showing && !pressed && !grabLockAt && touchOn && touching &&
+                    !touchNeedsClear && now >= touchReleaseAt) {
                     Send(fd, "btn trigger 1"); pressed = touchPressed = true; pressAt = now;
                 }
                 if (touchPressed) {

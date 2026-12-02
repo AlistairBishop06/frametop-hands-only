@@ -33,4 +33,14 @@ int main() {
     assert(recovery.use_upper(0, 600, true));
     for (uint64_t t : {700, 800, 900, 1000}) assert(recovery.use_upper(t, t, true));
     assert(!recovery.use_upper(1100, 1100, true));
+
+    fh_frames::PairPreference preference;
+    assert(!preference.choose_other(1000 * ms, true, true, true, true));
+    // Pose frames between detector probes don't vote against the other pair.
+    assert(!preference.choose_other(1033 * ms, true, false, false, false));
+    assert(!preference.choose_other(1066 * ms, true, true, false, false));
+    assert(preference.choose_other(1250 * ms, true, true, true, true));
+    assert(!preference.choose_other(1500 * ms, true, true, true, false));
+    assert(!preference.choose_other(1750 * ms, true, true, true, true));
+    assert(!preference.choose_other(2500 * ms, true, true, true, true));
 }

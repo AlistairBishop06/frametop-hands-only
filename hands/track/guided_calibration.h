@@ -24,10 +24,8 @@ public:
     }
 
     void Poll(uint64_t now) {
-        std::ifstream in(request_);
-        uint64_t token = 0;
-        std::string command;
-        if (!(in >> token >> command) || token > now || now - token >= kTimeoutNs) {
+        const auto [token, command] = ReadRequest(request_, now);
+        if (!token) {
             Stop();
             return;
         }

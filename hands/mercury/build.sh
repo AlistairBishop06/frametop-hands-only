@@ -36,6 +36,7 @@ tar -xf "$work/monado.tar.xz" -C "$patched" "${sources[@]/#/monado-v25.0.0/}"
 patched="$patched/monado-v25.0.0"
 patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/steam-frame-acquisition.patch"
 patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/steam-frame-runtime.patch"
+patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/steam-frame-quality.patch"
 for source in "${sources[@]}"; do
     if ! cmp -s "$patched/$source" "$monado/$source"; then
         cp "$patched/$source" "$monado/$source"

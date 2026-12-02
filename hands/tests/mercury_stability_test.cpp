@@ -150,6 +150,15 @@ int main() {
     assert(accepted_per_second(60, 20) == 20);
     assert(accepted_per_second(40, 40) == 40);
     assert(accepted_per_second(60, 40) == 40);
+    V2 landmarks[21];
+    std::fill_n(landmarks, 21, V2{110, 110});
+    landmarks[0] = {110, 132};
+    landmarks[17] = {123, 110};
+    landmarks[8] = {107, 90};
+    V2 center, with_outlier;
+    const double crop = seed_bounds(landmarks, 320, 240, center);
+    landmarks[20] = {-230, 400};
+    assert(crop == 42 && seed_bounds(landmarks, 320, 240, with_outlier) == crop && with_outlier == center);
     constexpr int64_t start = 1'000'000'000, tick = 33'000'000;
     PoseContinuity depth;
     V3 points[21];

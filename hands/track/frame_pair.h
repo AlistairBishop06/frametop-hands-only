@@ -46,6 +46,24 @@ private:
     int good_[2]{}, missed_[2]{};
 };
 
+class PairPreference {
+public:
+    // Visibility probes are scheduled less often than pose updates. Only those
+    // probes can confirm or contradict a visibility vote.
+    bool choose_other(uint64_t capture, bool current_present, bool other_present,
+                      bool probed, bool better) {
+        if (capture < last_ || capture - last_ > 600'000'000) votes_ = 0;
+        if (!other_present || (current_present && !probed)) return false;
+        last_ = capture;
+        votes_ = !current_present || better ? std::min(2, votes_ + 1) : 0;
+        return votes_ == 2;
+    }
+
+private:
+    uint64_t last_ = 0;
+    int votes_ = 0;
+};
+
 // Choose the most recent complete pair within the stereo tolerance. Choosing
 // the smallest skew first can pick a frame several camera ticks behind.
 template<std::size_t N>

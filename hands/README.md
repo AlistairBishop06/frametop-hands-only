@@ -8,7 +8,7 @@ The installer fetches the two pinned Mercury weights directly from Monado into `
 
 Run `bash scripts/build.sh` from the repository root on ARM64 Linux. The build dependencies are listed in `.github/workflows/release.yml`. The build links a private copy of Mercury and bundles its runtime libraries. The source retains offline recording structures used by tests, but no recorder app or upload system is installed.
 
-**Calibrate hands** collects a steady open-palm view and a second view with the wrist tilted for each hand. After the left hand is complete, lower it and select **Continue with right hand**. A three-second countdown gives you time to switch hands. Both backends use clean stereo landmarks from the Frame-trained detector. Legacy uses the measured bone lengths and Mercury uses the wrist-to-middle-knuckle length for each hand's scale. Every bone must have enough samples before the new pair is saved to `~/.config/framehands/hand-calibration`. **Restore automatic calibration** clears the saved profile.
+**Calibrate hands** collects a steady open-palm view and a second view with the wrist tilted for each hand. Hand input is paused from the countdown through the hand switch and capture. Use a controller to continue or cancel. After the second angle registers, adjust your hand to show any fingers that were hidden. Both backends use clean stereo landmarks from the Frame-trained detector. Legacy uses the measured bone lengths and Mercury uses the wrist-to-middle-knuckle length for each hand's scale. Every bone must have enough samples before the new pair is saved to `~/.config/framehands/hand-calibration`. **Restore automatic calibration** clears the saved profile.
 
 ## Measure tracking performance on the Frame
 

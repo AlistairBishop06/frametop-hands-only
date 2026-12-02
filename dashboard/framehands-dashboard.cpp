@@ -400,14 +400,14 @@ struct CalibrationPanel {
     void Start(const char *command) {
         progress = 0;
         const auto now = hand_calibration::Now();
-        if (hand_calibration::Write(request, std::to_string(now) + " " + command + "\n")) {
+        if (hand_calibration::Write(request, std::to_string(now) + " " + command + " " + std::to_string(getpid()) + "\n")) {
             token = now;
             state = "waiting";
         } else state = "error";
     }
 
     void ContinueRight() {
-        if (hand_calibration::Write(request, std::to_string(token) + " right\n")) {
+        if (hand_calibration::Write(request, std::to_string(token) + " right " + std::to_string(getpid()) + "\n")) {
             rightRequestedAt = hand_calibration::Now();
             state = "continuing";
         } else {
@@ -558,7 +558,8 @@ void PaintCalibration(bool tracking) {
         title = turn ? "Tilt your palm slightly" : (right ? "Open your right hand" : "Open your left hand");
         first = turn ? "Slowly turn your wrist a little to either side." : "Face your palm toward the headset and hold it steady.";
         second = "Keep your fingers comfortably spread and the other hand lowered.";
-        third = turn ? "If progress stalls, turn a little farther and pause." : "Keep your palm close to the centre of your view.";
+        third = turn ? "After progress rises, adjust your hand so every finger is visible." :
+                       "Keep your palm close to the centre of your view.";
     } else if (preparing) {
         title = right ? "Get your right hand ready" : "Get your left hand ready";
         first = right ? "Lower your left hand and raise your open right hand." :
@@ -619,6 +620,10 @@ void PaintCalibration(bool tracking) {
     }
     RoundRect(kCalibrationStart, 16, tracking || calibration.token ? RGB{44,73,69} : RGB{39,49,55});
     TextAt(120, 843, calibration.token ? "Cancel" : "Start calibration", 29, ink);
+    if (calibration.token && stage != "waiting")
+        TextAt(88, 741, "Hand input is paused. Use a controller for Continue or Cancel.", 25, muted);
+    else if (tracking && stage == "ready")
+        TextAt(88, 741, "Keep a controller nearby for Continue and Cancel.", 25, muted);
     if (switching) {
         RoundRect(kCalibrationReset, 16, {44,73,69});
         TextAt(655, 843, stage == "switch" ? "Continue with right hand" : "Getting ready...", 28, teal);

@@ -347,8 +347,14 @@ double Calibration::progress() const {
 void GuidedCapture::add(const V3 local[21], const bool ok[21], const bool open[5], V3 view) {
     if (!ok[0] || !ok[5] || !ok[9] || !ok[17] || norm(view) < 0.05) return;
     const V3 facing = unit(view);
-    if (turning() && dot(facing, reference_) > 0.95106) return; // less than 18 degrees from the first view
-    if (samples.progress() == 0) reference_ = facing;
+    if (!turning()) {
+        reference_ = reference_ + facing;
+    } else if (turned_frames_ < 12) {
+        if (dot(facing, unit(reference_)) > 0.95106) return;
+        ++turned_frames_;
+    }
+    // Once a second angle is represented, either angle can supply a bone
+    // that was hidden in the other view.
     samples.add(local, ok, open);
 }
 
@@ -756,7 +762,7 @@ void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, 
                 ok[c] = bend < 90 * D;
                 open[c] = bend < (c == 0 ? 90 : 55) * D;
             }
-            cal_[side > 0].add(local, pt_ok, ok);
+            if (!fixed_calibration_[side > 0]) cal_[side > 0].add(local, pt_ok, ok);
             if (capture_ && side == capture_side_ && std::count(open, open + 5, true) >= 3)
                 capture_->add(local, pt_ok, open, Mt * (eye - pts[0]));
         }

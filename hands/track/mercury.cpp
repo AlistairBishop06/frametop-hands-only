@@ -100,20 +100,10 @@ std::vector<const Hand *> Mercury::step(const Pair &pair, const std::map<std::st
         if (hand == acquired.end()) continue;
         const int side = (*hand)->right();
         if (view.lm.presence <= confidence[camera][side]) continue;
-        double lo[2] = {view.lm.pts[0][0], view.lm.pts[0][1]};
-        double hi[2] = {lo[0], lo[1]};
-        for (const auto &point : view.lm.pts) {
-            for (int axis = 0; axis < 2; ++axis) {
-                lo[axis] = std::min(lo[axis], point[axis]);
-                hi[axis] = std::max(hi[axis], point[axis]);
-            }
-        }
-        const double x = (lo[0] + hi[0]) * 0.5, y = (lo[1] + hi[1]) * 0.5;
-        const double size = std::max(hi[0] - lo[0], hi[1] - lo[1]);
         const auto &frame = frames[camera];
-        if (x >= 0 && x < frame.width && y >= 0 && y < frame.height &&
-            size > 0 && size <= std::max(frame.width, frame.height)) {
-            seeds[camera][side] = {float(x), float(y), float(size)};
+        V2 center;
+        if (const double size = mercury_tracking::seed_bounds(view.lm.pts, frame.width, frame.height, center); size > 0) {
+            seeds[camera][side] = {float(center[0]), float(center[1]), float(size)};
             confidence[camera][side] = view.lm.presence;
         }
     }

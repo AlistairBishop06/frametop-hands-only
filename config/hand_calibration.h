@@ -3,7 +3,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
+#include <cerrno>
 #include <filesystem>
+#include <fstream>
+#include <signal.h>
 #include <string>
 #include <time.h>
 #include <unistd.h>
@@ -37,6 +40,39 @@ inline std::filesystem::path Profile() {
     const char *home = std::getenv("HOME");
     return home && *home ? std::filesystem::path(home) / ".config/framehands/hand-calibration" :
                            std::filesystem::path{};
+}
+
+struct Request {
+    uint64_t token = 0;
+    std::string command;
+};
+
+inline Request ReadRequest(const std::filesystem::path &path, uint64_t now) {
+    std::ifstream in(path);
+    Request request;
+    if (!(in >> request.token >> request.command) || !request.token || request.token > now ||
+        now - request.token >= kTimeoutNs) return {};
+    // New requests are owned by the dashboard. A crash must not leave input
+    // paused for the rest of the calibration timeout.
+    in >> std::ws;
+    if (!in.eof()) {
+        pid_t owner = 0;
+        if (!(in >> owner) || owner <= 1 || (kill(owner, 0) != 0 && errno != EPERM)) return {};
+        std::string extra;
+        if (in >> extra) return {};
+    }
+    return request;
+}
+
+inline bool InputPaused(const std::filesystem::path &request_path, const std::filesystem::path &status_path,
+                        uint64_t now) {
+    const auto request = ReadRequest(request_path, now);
+    if (request.command != "capture" && request.command != "right") return false;
+    std::ifstream status(status_path);
+    uint64_t token = 0;
+    std::string stage;
+    return !(status >> token >> stage) || token != request.token ||
+           (stage != "saved" && stage != "timeout" && stage != "error");
 }
 
 inline bool Write(const std::filesystem::path &path, const std::string &data) {

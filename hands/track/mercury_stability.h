@@ -35,6 +35,31 @@ inline V3 cross(V3 a, V3 b) {
 
 inline constexpr std::array<int, 3> kTips{4, 8, 12};
 
+inline double seed_bounds(const V2 (&points)[21], int width, int height, V2 &center) {
+    constexpr int palm[] = {0, 5, 9, 13, 17};
+    V2 middle{};
+    double span = 0;
+    for (int joint : palm) {
+        middle = middle + points[joint] * 0.2;
+        span = std::max(span, norm(points[joint] - points[0]));
+    }
+    if (!(span >= 4 && middle[0] >= 0 && middle[0] < width && middle[1] >= 0 && middle[1] < height)) return 0;
+    // A stray finger prediction must not shift or grow the entire crop.
+    V2 lo = middle, hi = middle;
+    for (V2 point : points) {
+        if (!(norm(point - middle) <= 2.3 * span)) continue;
+        for (int axis = 0; axis < 2; ++axis) {
+            lo[axis] = std::min(lo[axis], point[axis]);
+            hi[axis] = std::max(hi[axis], point[axis]);
+        }
+    }
+    center = (lo + hi) * 0.5;
+    center[0] = std::clamp(center[0], 0.0, double(width - 1));
+    center[1] = std::clamp(center[1], 0.0, double(height - 1));
+    const double size = std::max(hi[0] - lo[0], hi[1] - lo[1]);
+    return size <= std::max(width, height) ? size : 0;
+}
+
 inline bool similar_length(V3 fitted, V3 measured, double low, double high) {
     const double length = norm(fitted), sample = norm(measured);
     return length > 0.005 && sample >= low * length && sample <= high * length;

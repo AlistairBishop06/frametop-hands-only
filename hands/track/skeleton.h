@@ -74,6 +74,7 @@ public:
 
 private:
     V3 reference_{};
+    int turned_frames_ = 0;
 };
 
 // Per hand, kept with the tracker's Hand.
@@ -131,7 +132,12 @@ public:
     // The head's up direction, for the arm model (default: the head frame's +y).
     void set_up(V3 up) { up_ = unit(up); }
     const Calibration &calibration(int side) const { return cal_[side > 0]; }
-    void use_calibration(const Calibration &left, const Calibration &right) { cal_[0] = left; cal_[1] = right; }
+    void use_calibration(const Calibration &left, const Calibration &right) {
+        cal_[0] = left;
+        cal_[1] = right;
+        fixed_calibration_[0] = left.settled() == 1;
+        fixed_calibration_[1] = right.settled() == 1;
+    }
     void capture_calibration(int side, GuidedCapture *sample) { capture_side_ = side; capture_ = sample; }
     bool capturing_calibration() const { return capture_ != nullptr; }
     Shape shape(int side, double scale) const;   // the side's current estimate
@@ -157,6 +163,7 @@ public:
 private:
     Params p_;
     Calibration cal_[2];   // left, right
+    bool fixed_calibration_[2]{};
     int capture_side_ = 0;
     GuidedCapture *capture_ = nullptr;
     V3 up_{0, 1, 0};
