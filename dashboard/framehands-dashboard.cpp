@@ -483,6 +483,7 @@ void PaintAdvanced() {
         std::string value = advanced.Value(option);
         if (option.key == framehands::kTrackingRateKey) {
             const int hz = advancedRate.value_or(framehands::TrackingHz(value));
+            TextAt(84, box.y0 + 48, "Up to 60 Hz with Mercury and Color cameras", 20, muted);
             const int x = kRateStart + (kRateEnd - kRateStart) * (hz - framehands::kMinTrackingHz) /
                                       (framehands::kMaxTrackingHz - framehands::kMinTrackingHz);
             const int y = (box.y0 + box.y1) / 2;

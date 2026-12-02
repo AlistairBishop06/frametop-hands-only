@@ -9,11 +9,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 APP = Path(__file__).resolve().parents[1]
 STATUS = Path.home() / ".cache/framehands/update-status"
-API = "https://api.github.com/repos/AlistairBishop06/frametop-hands-only/releases"
+REPO_API = "https://api.github.com/repos/AlistairBishop06/frametop-hands-only"
+API = REPO_API + "/releases"
 CONFIG = Path.home() / ".config/framehands/config"
 TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-dev\.(\d+))?$")
 
@@ -46,17 +48,48 @@ def version(tag):
             int(dev) if dev is not None else 0)
 
 
+def on_channel(tag, selected_channel):
+    return version(tag) is not None and (selected_channel == "dev" or "-dev." not in tag)
+
+
+def published(release, selected_channel):
+    tag = release.get("tag_name", "")
+    return (on_channel(tag, selected_channel) and not release.get("draft")
+            and release.get("prerelease") == ("-dev." in tag))
+
+
+def newer_published_release(listed, selected_channel):
+    # GitHub can serve a new published release by tag before its release list
+    # includes it. Git tags are only hints: confirm the public release record.
+    try:
+        tags = json.loads(fetch(REPO_API + "/tags?per_page=100"))
+    except (URLError, ValueError):
+        if listed is not None:
+            return listed
+        raise
+    listed_version = version(listed["tag_name"]) if listed else ()
+    newer_tags = {entry["name"] for entry in tags if on_channel(entry["name"], selected_channel)
+                  and version(entry["name"]) > listed_version}
+    # Limit requests when there are several newly pushed, unpublished tags.
+    for tag in sorted(newer_tags, key=version, reverse=True)[:4]:
+        try:
+            release = json.loads(fetch(f"{API}/tags/{tag}"))
+        except HTTPError as exc:
+            if exc.code == 404:
+                continue
+            raise
+        if release.get("tag_name") == tag and published(release, selected_channel):
+            return release
+    return listed
+
+
 def latest(selected_channel):
     releases = json.loads(fetch(API + "?per_page=100"))
-    candidates = [release for release in releases
-                  if not release.get("draft") and version(release.get("tag_name", ""))
-                  and (selected_channel == "dev" or not release.get("prerelease"))
-                  and (selected_channel != "stable" or "-dev." not in release["tag_name"])
-                  and (selected_channel != "dev" or
-                       release.get("prerelease") == ("-dev." in release["tag_name"]))]
-    if not candidates:
+    listed = max((release for release in releases if published(release, selected_channel)),
+                 key=lambda item: version(item["tag_name"]), default=None)
+    release = newer_published_release(listed, selected_channel)
+    if release is None:
         raise ValueError("no release found for this channel")
-    release = max(candidates, key=lambda item: version(item["tag_name"]))
     tag = release["tag_name"]
     assets = {a["name"]: a["browser_download_url"] for a in release["assets"]}
     for name in ("framehands-aarch64.tar.gz", "SHA256SUMS"):

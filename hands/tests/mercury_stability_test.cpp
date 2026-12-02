@@ -143,13 +143,16 @@ int main() {
     test_pinch_finger_stability();
     assert(framehands::TrackingHz("") == 30);
     assert(framehands::TrackingHz("nan") == 30);
-    assert(framehands::TrackingHz("100") == 40);
+    assert(framehands::TrackingHz("60") == 60);
+    assert(framehands::TrackingHz("144") == 60);
     assert(framehands::TrackingHz("0") == 15);
     assert(accepted_per_second(30, 30) == 30);
     assert(accepted_per_second(60, 30) == 30);
     assert(accepted_per_second(60, 20) == 20);
     assert(accepted_per_second(40, 40) == 40);
     assert(accepted_per_second(60, 40) == 40);
+    assert(accepted_per_second(60, 60) == 60);
+    assert(accepted_per_second(30, 60) == 30);
     V2 landmarks[21];
     std::fill_n(landmarks, 21, V2{110, 110});
     landmarks[0] = {110, 132};

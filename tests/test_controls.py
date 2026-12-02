@@ -101,9 +101,11 @@ class ControlTests(unittest.TestCase):
 
             def commands():
                 yield "preview\tHANDS_TRACKING_HZ\t0\n"
-                yield "preview\tHANDS_TRACKING_HZ\t35\n"
-                self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "35")
+                yield "preview\tHANDS_TRACKING_HZ\t60\n"
+                self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "60")
                 self.assertFalse(cli.CONFIG.exists())
+                yield "preview\tHANDS_TRACKING_HZ\t144\n"
+                self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "60")
                 yield "save\n"
                 yield "preview\tHANDS_TRACKING_HZ\t20\n"
                 self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "20")
@@ -111,7 +113,7 @@ class ControlTests(unittest.TestCase):
 
             with patch.object(cli.sys, "stdin", commands()):
                 cli.advanced_session()
-            self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "35")
+            self.assertEqual(cli.config()["HANDS_TRACKING_HZ"], "60")
             self.assertIn("error\tHANDS_TRACKING_HZ", output.getvalue())
             ctl.assert_not_called()
 
