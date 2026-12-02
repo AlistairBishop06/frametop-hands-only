@@ -1403,6 +1403,7 @@ int main(int argc, char **argv) {
             holdK.blendMinMs = 5.0 + 0.22 * level;
             holdK.blendMaxMs = 35.0 + 1.3 * level;
             holdK.blendFactor = 0.3 + 0.023 * level;
+            holdK.smoothness = level / 100.0;
         }
         vr::VREvent_t ev;
         while (vr::VRSystem()->PollNextEvent(&ev, sizeof ev)) {
@@ -1493,7 +1494,8 @@ int main(int argc, char **argv) {
             }
         } else if (hp.bPoseIsValid && (!roomOn || look.inRoom) && hands.Update(head, now)) {
             shown = hands.shown();
-            for (handcut::Hand &hand : shown) handskin::ShowPinch(hand, hands.pinch(hand.right));
+            if (!smooth)
+                for (handcut::Hand &hand : shown) handskin::ShowPinch(hand, hands.pinch(hand.right));
             frame = hands.frame();
         }
         double eyes[2][3];
@@ -1517,7 +1519,7 @@ int main(int argc, char **argv) {
             // the pose to draw: the tracked one, blended in; a lost one held still a while
             const handcut::Hand *h = tracked;
             if (why || demo || !smooth) s.hold.Reset();
-            else h = s.hold.Update(tracked, frame, now, holdK);
+            else h = s.hold.Update(tracked, frame, now, holdK, &hands.pinch(si));
             if (!why && !h) why = "not tracked";
             if (h && h != tracked) h->Palm(palm);
             // a finished buffer goes up, with the square it was drawn for (shown unless the hand went)

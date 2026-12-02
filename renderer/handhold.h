@@ -14,7 +14,8 @@
 //   after a loss, and one first seen.
 #pragma once
 
-#include "handcut.h"
+#include "hand_stabilizer.h"
+#include "handskin.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,7 @@ struct Params {
     double holdS = 3.0;           // a lost hand stays, frozen, this long
     double blendMinMs = 15, blendMaxMs = 70;
     double blendFactor = 1.0; // extra damping without changing raw tracking
+    double smoothness = 0.5; // Mercury's stationary-pose damping
     // the palm's farthest plausible move: jumpM, or jumpSpeed m/s (the lazy susan's strokes peak at 4.5)
     double jumpM = 0.15, jumpSpeed = 6.0;
     double flipDeg = 100;         // the palm turning more than this within 0.2 s is a misreading too
@@ -78,7 +80,8 @@ class Side {
 public:
     // Once per tick: the tracked hand now (null: not tracked), the hands frame counter (handcut::Hands
     // ::frame()), now (CLOCK_MONOTONIC ns). The pose to draw, or null: nothing to draw.
-    const handcut::Hand *Update(const handcut::Hand *hand, uint64_t frame, int64_t nowNs, const Params &k) {
+    const handcut::Hand *Update(const handcut::Hand *hand, uint64_t frame, int64_t nowNs, const Params &k,
+                               const handcut::Gesture *pinch = nullptr) {
         const bool newFrame = frame != frame_;
         frame_ = frame;
         if (!hand) {
@@ -90,25 +93,32 @@ public:
         }
         if (!have_) {   // first seen, or back after the hold: no pose to blend from
             if (!hand->mercury && !Confirmed(*hand, newFrame, nowNs, k)) return nullptr;
-            Accept(*hand, nowNs, true, k);
+            Accept(*hand, nowNs, true, k, pinch);
         } else if (newFrame) {
             const bool back = lostNs_ != 0;
-            if (!back && Plausible(last_, *hand, (nowNs - acceptNs_) / 1e9, k)) {
-                Accept(*hand, nowNs, false, k);   // (a misread frame before it is let go)
+            const bool brief_loss = hand->mercury && hand->id == last_.id && nowNs - acceptNs_ < 140'000'000;
+            if ((!back || brief_loss) && Plausible(last_, *hand, (nowNs - acceptNs_) / 1e9, k)) {
+                Accept(*hand, nowNs, false, k, pinch);
             } else {
                 if (!back && !pending_) ++jumps;
                 if (!Confirmed(*hand, true, nowNs, k)) return &shown_;   // held still meanwhile
-                Accept(*hand, nowNs, PalmDistance(shown_, *hand) > k.snapM, k);
+                Accept(*hand, nowNs, PalmDistance(shown_, *hand) > k.snapM, k, pinch);
             }
         } else if (pending_) {
             return &shown_;
         }
-        const double t = blendMs_ > 0 ? (nowNs - blendNs_) / 1e6 / blendMs_ : 1;
-        shown_ = t >= 1 ? *hand : Lerp(from_, *hand, t);
+        if (!pinchApplied_ && MatchesPinch(pinch)) {
+            from_ = At(nowNs);
+            handskin::ShowPinch(target_, *pinch);
+            pinchApplied_ = true;
+            blendNs_ = nowNs;
+            blendMs_ = k.blendMinMs;
+        }
+        shown_ = At(nowNs);
         return &shown_;
     }
     // Drop the hand now (Room View, a controller in it, no head pose).
-    void Reset() { have_ = false, pending_ = 0, lostNs_ = 0; }
+    void Reset() { have_ = false, pending_ = 0, lostNs_ = 0; stabilizer_.Reset(); }
     bool frozen() const { return have_ && (lostNs_ != 0 || pending_ > 0); }
     bool NeedsBlendDraw(int64_t nowNs, int64_t lastDrawNs) const {
         const int64_t end = blendNs_ + int64_t(blendMs_ * 1e6);
@@ -128,17 +138,30 @@ private:
         candidate_ = h, candidateNs_ = nowNs;
         return pending_ >= k.confirmFrames || nowNs - pendingNs_ > int64_t(k.confirmMaxS * 1e9);
     }
-    void Accept(const handcut::Hand &h, int64_t nowNs, bool snap, const Params &k) {
-        from_ = snap ? h : shown_;
+    handcut::Hand At(int64_t nowNs) const {
+        const double t = blendMs_ > 0 ? (nowNs - blendNs_) / 1e6 / blendMs_ : 1;
+        return t >= 1 ? target_ : Lerp(from_, target_, t);
+    }
+    bool MatchesPinch(const handcut::Gesture *pinch) const {
+        return pinch && target_.mercury && pinch->tracked && pinch->down && !pinch->lost &&
+               target_.id == pinch->handId && target_.captureNs == pinch->captureNs;
+    }
+    void Accept(const handcut::Hand &h, int64_t nowNs, bool snap, const Params &k, const handcut::Gesture *pinch) {
+        if (!snap) from_ = frozen() ? shown_ : At(nowNs);
+        if (snap || !h.mercury) stabilizer_.Reset();
+        target_ = h.mercury ? stabilizer_.Apply(h, k.smoothness) : h;
+        pinchApplied_ = MatchesPinch(pinch);
+        if (pinchApplied_) handskin::ShowPinch(target_, *pinch);
         blendMs_ = snap ? 0 : std::clamp((nowNs - acceptNs_) / 1e6 * k.blendFactor, k.blendMinMs, k.blendMaxMs);
         if (h.mercury) blendMs_ = std::min(blendMs_, k.blendMinMs + 10);
         blendNs_ = acceptNs_ = nowNs;
         last_ = h;
-        if (snap) shown_ = h;
+        if (snap) shown_ = target_;
         have_ = true, pending_ = 0, lostNs_ = 0;
     }
-    handcut::Hand shown_{}, from_{}, last_{}, candidate_{};   // drawn, blended from, last taken, waiting
-    bool have_ = false;
+    handcut::Hand shown_{}, from_{}, target_{}, last_{}, candidate_{};
+    HandStabilizer stabilizer_;
+    bool have_ = false, pinchApplied_ = false;
     uint64_t frame_ = ~uint64_t(0);
     int pending_ = 0;
     int64_t lostNs_ = 0, acceptNs_ = 0, blendNs_ = 0, candidateNs_ = 0, pendingNs_ = 0;

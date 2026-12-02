@@ -707,6 +707,88 @@ void TestMercuryDisplay() {
     NEAR(reader.shown()[0].p[0][0] - reader.seen()[0].p[0][0], 0.015, 1e-6);
     handhold::Side hold;
     CHECK(hold.Update(&reader.shown()[0], 1, first + 20 * ms, {}));
+    CHECK(hold.Update(nullptr, 2, first + 53 * ms, {}) && hold.frozen());
+    auto recovered = reader.shown()[0];
+    recovered.captureNs += 66 * ms;
+    CHECK(hold.Update(&recovered, 3, first + 86 * ms, {}) && !hold.frozen());
+}
+
+void TestMercuryStabilizer() {
+    auto rest = Demo("open", true);
+    rest.mercury = rest.stereo = true;
+    rest.id = 7;
+    constexpr int64_t first = 1'000'000'000, tick = 33'333'333;
+    rest.captureNs = first;
+    handhold::HandStabilizer filter;
+    filter.Apply(rest, 0.5);
+    double rawPalm = 0, drawnPalm = 0, rawWrist = 0, drawnWrist = 0, rawTip = 0, drawnTip = 0;
+    double center[3];
+    rest.Palm(center);
+    constexpr double rawOffset = 0.004;
+    const auto noisy = [&](double dx, int frame) {
+        auto hand = rest;
+        const double sign = frame % 2 ? 1 : -1;
+        const double angle = sign * 0.035;
+        for (auto &point : hand.p) {
+            const double y = point[1] - center[1], z = point[2] - center[2];
+            point[0] += float(dx + sign * rawOffset);
+            point[1] = float(center[1] + y * std::cos(angle) - z * std::sin(angle));
+            point[2] = float(center[2] + y * std::sin(angle) + z * std::cos(angle));
+        }
+        hand.p[8][1] += float(sign * 0.004);
+        hand.captureNs += frame * tick;
+        return hand;
+    };
+    for (int frame = 1; frame <= 60; ++frame) {
+        auto hand = noisy(0, frame);
+        const auto draw = filter.Apply(hand, 0.5);
+        rawPalm += std::pow(PalmX(&hand) - PalmX(&rest), 2);
+        drawnPalm += std::pow(PalmX(&draw) - PalmX(&rest), 2);
+        const double wristZ = rest.p[9][2] - rest.p[0][2];
+        rawWrist += std::pow(hand.p[9][2] - hand.p[0][2] - wristZ, 2);
+        drawnWrist += std::pow(draw.p[9][2] - draw.p[0][2] - wristZ, 2);
+        rawTip += std::pow(Dist(hand.p[8], rest.p[8]), 2);
+        drawnTip += std::pow(Dist(draw.p[8], rest.p[8]), 2);
+    }
+    const double palmRatio = std::sqrt(drawnPalm / rawPalm), wristRatio = std::sqrt(drawnWrist / rawWrist);
+    const double tipRatio = std::sqrt(drawnTip / rawTip);
+    CHECK(palmRatio < 0.30);
+    CHECK(wristRatio < 0.35);
+    CHECK(tipRatio < 0.40);
+    std::printf("simulated stationary jitter remaining: palm %.0f%%, wrist %.0f%%, fingertip %.0f%%\n",
+                palmRatio * 100, wristRatio * 100, tipRatio * 100);
+    // A quick swipe creates consistent motion. The stationary filter must
+    // let go quickly instead of leaving the hand trailing behind.
+    for (int frame = 1; frame <= 8; ++frame) {
+        auto hand = noisy(frame * 0.03, 60 + frame);
+        const auto draw = filter.Apply(hand, 0.5);
+        if (frame >= 4) CHECK(std::fabs(PalmX(&draw) - PalmX(&hand)) < 0.015);
+    }
+    // Switching to a one-camera fit can shift depth with no real motion.
+    auto hand = noisy(0.24, 69);
+    for (auto &point : hand.p) point[2] += 0.035f;
+    hand.stereo = false;
+    const auto draw = filter.Apply(hand, 0.5);
+    CHECK(std::fabs(draw.p[0][2] - rest.p[0][2]) < 0.015);
+    // A confirmed new track starts cleanly even when it is close to the old one.
+    hand.id++;
+    hand.captureNs += tick;
+    const auto reacquired = filter.Apply(hand, 0.5);
+    NEAR(reacquired.p[0][2], hand.p[0][2], 1e-6);
+}
+
+void TestBoneRoll() {
+    auto hand = HeldHand(0);
+    hand.p[6][1] = hand.p[5][1] + 0.035f;
+    hand.p[7][0] = 0.025f;
+    hand.p[7][1] = hand.p[6][1] + 0.007f;
+    float palm[9], before[20][9], after[20][9];
+    CHECK(handskin::TrackedFrames(hand, palm, before));
+    hand.p[7][1] = hand.p[6][1] + 0.0055f;
+    CHECK(handskin::TrackedFrames(hand, palm, after));
+    // A small bend through the old roll fallback boundary should only move
+    // the sideways axis slightly.
+    CHECK(before[6][0] * after[6][0] + before[6][1] * after[6][1] + before[6][2] * after[6][2] > 0.99);
 }
 
 void TestPinchDisplay() {
@@ -732,6 +814,13 @@ void TestPinchDisplay() {
         for (int j : {0, 1, 5, 9, 13, 17}) NEAR(Dist(drawn.p[j], tracked.p[j]), 0, 1e-6);
         for (int j : {2, 3, 4, 6, 7, 8})
             NEAR(Dist(drawn.p[j], drawn.p[j - 1]), Dist(tracked.p[j], tracked.p[j - 1]), 1e-6);
+        // The gesture file can arrive one overlay tick after the pose file.
+        handhold::Side hold;
+        const int64_t start = tracked.captureNs + 30'000'000;
+        hold.Update(&tracked, 1, start, {});
+        hold.Update(&tracked, 1, start + 10'000'000, {}, &gesture);
+        const auto *pinched = hold.Update(&tracked, 1, start + 30'000'000, {}, &gesture);
+        CHECK(pinched && Dist(pinched->p[4], pinched->p[8]) < 0.008);
         drawn = tracked;
         gesture.down = false;
         handskin::ShowPinch(drawn, gesture);
@@ -743,6 +832,8 @@ int main() {
     TestRoomView();
     TestHold();
     TestMercuryDisplay();
+    TestMercuryStabilizer();
+    TestBoneRoll();
     TestPinchDisplay();
     TestRobot();
     TestMesh();

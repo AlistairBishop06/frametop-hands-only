@@ -45,6 +45,17 @@ Frame Along(const V &d, const V &hint, const V &alt) {
     return f;
 }
 
+Frame FollowBone(const Frame &parent, const V &d, const V &alt) {
+    const V direction = d.unit();
+    const double alignment = parent.d.dot(direction);
+    V sideways = parent.x;
+    // Carry the parent's roll through the bend. Projecting its sideways axis
+    // falls apart when it points along this bone.
+    if (alignment > -0.98)
+        sideways = sideways - (parent.d + direction) * (sideways.dot(direction) / (1 + alignment));
+    return Along(d, sideways, alt);
+}
+
 constexpr int kBase[5] = {1, 5, 10, 15, 20};   // each chain's first joint: thumb, index .. pinky
 constexpr int kEnd[5] = {4, 9, 14, 19, 24};    // ...and its tip
 
@@ -71,9 +82,8 @@ void Frames(const V J[kJoints], const Frame &palm, Frame out[kJoints]) {
             // the first bone rolls with the palm: across it for a finger's metacarpal, its normal
             // for the thumb's; each after takes its parent's sideways axis
             const bool first = j == kBase[c];
-            const V hint = !first ? out[j - 1].x : c == 0 ? palm.y : palm.x;
             const V alt = c == 0 ? palm.x : palm.y;
-            out[j] = Along(d, hint, alt);
+            out[j] = first ? Along(d, c == 0 ? palm.y : palm.x, alt) : FollowBone(out[j - 1], d, alt);
         }
     }
 }
@@ -259,7 +269,7 @@ bool TrackedFrames(const handcut::Hand &h, float palm[9], float bones[20][9]) {
         const bool thumb = j <= 4;
         if (parent == 0) f[b] = pf;
         else if (parent % 4 == 1) f[b] = Along(P[j] - P[parent], thumb ? pf.y : pf.x, thumb ? pf.x : pf.y);
-        else f[b] = Along(P[j] - P[parent], f[b - 1].x, thumb ? pf.x : pf.y);
+        else f[b] = FollowBone(f[b - 1], P[j] - P[parent], thumb ? pf.x : pf.y);
         put(f[b], bones[b]);
     }
     return true;
