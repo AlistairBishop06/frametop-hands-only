@@ -194,7 +194,7 @@ void Publisher::write(const std::vector<const Hand *> &in, uint64_t capture_ns) 
         const V3 *pts = h.fit.valid ? h.fit.pts : h.smooth;
         o.id = uint32_t(h.id);
         o.flags = (h.right() ? FH_HAND_RIGHT : 0) | (h.nviews >= 2 ? FH_HAND_STEREO : 0) |
-                  (h.mercury ? FH_HAND_MERCURY : 0);
+                  (h.mercury ? FH_HAND_MERCURY : 0) | (h.ume ? FH_HAND_UME : 0);
         o.confidence = float(std::min(1.0, h.frames / 5.0));
         for (int i = 0; i < 21; ++i)
             for (int j = 0; j < 3; ++j) o.pts[i][j] = float(pts[i][j]);

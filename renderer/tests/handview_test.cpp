@@ -702,7 +702,7 @@ void TestMercuryDisplay() {
     feed(first + 10 * ms, first + 20 * ms, 0.05f);
     CHECK(reader.shown().size() == 1);
     if (reader.shown().empty()) return;
-    CHECK(reader.shown()[0].mercury);
+    CHECK(reader.shown()[0].nativePose);
     NEAR(reader.seen()[0].p[0][0], 0.06, 1e-6);
     NEAR(reader.shown()[0].p[0][0] - reader.seen()[0].p[0][0], 0.015, 1e-6);
     handhold::Side hold;
@@ -715,7 +715,7 @@ void TestMercuryDisplay() {
 
 void TestMercuryStabilizer() {
     auto rest = Demo("open", true);
-    rest.mercury = rest.stereo = true;
+    rest.nativePose = rest.stereo = true;
     rest.id = 7;
     constexpr int64_t first = 1'000'000'000, tick = 33'333'333;
     rest.captureNs = first;
@@ -794,7 +794,7 @@ void TestBoneRoll() {
 void TestPinchDisplay() {
     for (bool right : {false, true}) {
         auto tracked = Demo("pinch", right);
-        tracked.mercury = true;
+        tracked.nativePose = true;
         tracked.id = 8;
         tracked.captureNs = 1'000'000'000;
         // Model lag leaves the rendered index extended while a pinch is down.

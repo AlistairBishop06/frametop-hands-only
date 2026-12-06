@@ -2,6 +2,7 @@
 // /run/user/UID/frametop-hands): no file, the wrong magic, a write in progress, a short file
 // zero-filled, a new file at the path, a symlink, and a file too short to use.
 #include "../include/fh_shm.hpp"
+#include "../include/fh_head_pose.hpp"
 
 #include <cstdio>
 #include <cstddef>
@@ -85,6 +86,20 @@ int main() {
     Check(!f.Read(&out, sizeof out, kSeq), "the file gone: nothing");
 
     // its own scratch files only
+    {
+        fh::HeadPoseWriter writer;
+        writer.Open(dir);
+        fh::HeadPoseReader reader(dir);
+        float sample[3][4]{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+        writer.Write(1'000'000'000, sample);
+        sample[0][3] = 0.25f;
+        writer.Write(1'020'000'000, sample);
+        Check(reader.At(1'010'000'000, 1'021'000'000, sample) && sample[0][3] == 0.125f,
+              "head pose aligned to the camera exposure");
+        Check(!reader.At(1'010'000'000, 1'100'000'000, sample), "stale head pose feed rejected");
+        Check(!reader.At(900'000'000, 1'021'000'000, sample), "head pose too far from exposure rejected");
+    }
+    unlink((std::string(dir) + "/head-poses").c_str());
     unlink(real.c_str());
     rmdir(dir);
     if (failures) return EXIT_FAILURE;

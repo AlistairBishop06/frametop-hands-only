@@ -115,7 +115,7 @@ void Reach(V (&chain)[4], const V &target, const double (&lengths)[3]) {
 }  // namespace
 
 void ShowPinch(handcut::Hand &hand, const handcut::Gesture &pinch) {
-    if (!hand.mercury || !pinch.tracked || !pinch.down || pinch.lost || pinch.handId != hand.id ||
+    if (!hand.nativePose || !pinch.tracked || !pinch.down || pinch.lost || pinch.handId != hand.id ||
         pinch.captureNs != hand.captureNs) return;
     constexpr int bases[]{1, 5};
     V chains[2][4];

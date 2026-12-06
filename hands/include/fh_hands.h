@@ -27,6 +27,7 @@ enum {
     FH_HAND_RIGHT  = 1u << 0,   /* else the left hand                          */
     FH_HAND_STEREO = 1u << 1,   /* triangulated from two or more cameras       */
     FH_HAND_MERCURY = 1u << 2,  /* pose already solved by the Mercury tracker  */
+    FH_HAND_UME    = 1u << 3,  /* pose already solved by a UmeFrame model     */
 };
 
 typedef struct {

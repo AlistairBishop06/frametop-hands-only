@@ -4,6 +4,7 @@
 #include "../../config/hand_calibration.h"
 #include "../../config/interaction_mode.h"
 #include "../../renderer/handcut.h"
+#include "../../hands/include/fh_head_pose.hpp"
 #include "gaze_pointer.h"
 #include "gesture_rules.h"
 #include "pointer_aim.h"
@@ -663,6 +664,8 @@ int main() {
     constexpr int64_t kGestureStaleNs = 300'000'000ll;
     constexpr int64_t kAimLossHoldNs = 100'000'000ll;
     constexpr int64_t kPendingTimeoutNs = 600'000'000ll;
+    fh::HeadPoseWriter headPose;
+    headPose.Open();
     for (; vr::VRSystem()->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd);
          std::this_thread::sleep_for(std::chrono::milliseconds(12))) {
         const int64_t now = NowNs();
@@ -753,6 +756,7 @@ int main() {
         vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
         vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0,
                                                         poses, vr::k_unMaxTrackedDeviceCount);
+        if (poses[0].bPoseIsValid) headPose.Write(NowNs(), poses[0].mDeviceToAbsoluteTracking.m);
         const bool dashboard = vr::VROverlay()->IsDashboardVisible();
         if (mode == InteractionMode::Gaze && dashboard != wasDashboard) {
             if (!menuRequestedAt) stopGaze();

@@ -28,7 +28,7 @@ constexpr double kPalmLen = 0.0815;   // wrist to middle knuckle of the skeleton
 double PredictFor(const Hand &hand, double ahead) {
     const double speed = hand.speed();
     const double gain = std::clamp((speed - kStillSpeed) / kStillSpeed, 0.0, 1.0);
-    if (!hand.mercury || speed < kStillSpeed) return gain * ahead;
+    if (!hand.nativePose || speed < kStillSpeed) return gain * ahead;
     // A single depth excursion used to be extrapolated for up to 120 ms.
     const double max_shift = hand.stereo ? 0.035 : 0.015;
     return std::min(gain * ahead, std::min(0.048, max_shift / speed));
@@ -213,7 +213,7 @@ void Hands::Ingest(const fh_hands_t &v1, const fh_hand_fit_t *fits, const fh_ges
         h.id = in.id;
         h.right = in.flags & FH_HAND_RIGHT;
         h.stereo = in.flags & FH_HAND_STEREO;
-        h.mercury = in.flags & FH_HAND_MERCURY;
+        h.nativePose = in.flags & (FH_HAND_MERCURY | FH_HAND_UME);
         h.confidence = in.confidence;
         h.captureNs = captureNs_;
         const fh_hand_fit_t *f = fits && (fits[k].flags & FH_FIT_VALID) && fits[k].id == in.id ? &fits[k] : nullptr;

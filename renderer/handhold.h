@@ -92,11 +92,11 @@ public:
             return &shown_;
         }
         if (!have_) {   // first seen, or back after the hold: no pose to blend from
-            if (!hand->mercury && !Confirmed(*hand, newFrame, nowNs, k)) return nullptr;
+            if (!hand->nativePose && !Confirmed(*hand, newFrame, nowNs, k)) return nullptr;
             Accept(*hand, nowNs, true, k, pinch);
         } else if (newFrame) {
             const bool back = lostNs_ != 0;
-            const bool brief_loss = hand->mercury && hand->id == last_.id && nowNs - acceptNs_ < 140'000'000;
+            const bool brief_loss = hand->nativePose && hand->id == last_.id && nowNs - acceptNs_ < 140'000'000;
             if ((!back || brief_loss) && Plausible(last_, *hand, (nowNs - acceptNs_) / 1e9, k)) {
                 Accept(*hand, nowNs, false, k, pinch);
             } else {
@@ -143,17 +143,17 @@ private:
         return t >= 1 ? target_ : Lerp(from_, target_, t);
     }
     bool MatchesPinch(const handcut::Gesture *pinch) const {
-        return pinch && target_.mercury && pinch->tracked && pinch->down && !pinch->lost &&
+        return pinch && target_.nativePose && pinch->tracked && pinch->down && !pinch->lost &&
                target_.id == pinch->handId && target_.captureNs == pinch->captureNs;
     }
     void Accept(const handcut::Hand &h, int64_t nowNs, bool snap, const Params &k, const handcut::Gesture *pinch) {
         if (!snap) from_ = frozen() ? shown_ : At(nowNs);
-        if (snap || !h.mercury) stabilizer_.Reset();
-        target_ = h.mercury ? stabilizer_.Apply(h, k.smoothness) : h;
+        if (snap || !h.nativePose) stabilizer_.Reset();
+        target_ = h.nativePose ? stabilizer_.Apply(h, k.smoothness) : h;
         pinchApplied_ = MatchesPinch(pinch);
         if (pinchApplied_) handskin::ShowPinch(target_, *pinch);
         blendMs_ = snap ? 0 : std::clamp((nowNs - acceptNs_) / 1e6 * k.blendFactor, k.blendMinMs, k.blendMaxMs);
-        if (h.mercury) blendMs_ = std::min(blendMs_, k.blendMinMs + 10);
+        if (h.nativePose) blendMs_ = std::min(blendMs_, k.blendMinMs + 10);
         blendNs_ = acceptNs_ = nowNs;
         last_ = h;
         if (snap) shown_ = target_;

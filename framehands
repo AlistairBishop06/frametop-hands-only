@@ -387,7 +387,32 @@ def doctor():
             if needed not in cap:
                 issues.append(f"camera broker lacks {needed}")
     runtime_libraries = [ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"]
-    if config().get("HANDS_BACKEND", "mercury") == "mercury":
+    backend = config().get("HANDS_BACKEND", "auto")
+    if backend in ("auto", "quest3", "umetrack", "mediapipe"):
+        ume = ROOT / "hands/build/ume"
+        if not all((ume / name).is_file() for name in (
+            "libfh_ume.so", "models/palm_detection_lite.onnx", "models/hand_landmark_lite.onnx",
+        )):
+            issues.append("UmeFrame runtime or detector missing. Reinstall the FrameHands release.")
+        else:
+            runtime_libraries.append(ume / "libfh_ume.so")
+        if backend in ("quest3", "umetrack"):
+            directories = (Path.home() / ".cache/framehands/models/ume" / backend,
+                           Path.home() / ".local/share/frame-hand-tracking/models/umetrack")
+            if backend == "quest3":
+                required = (("hand_model.json", "fwdpe_1view_int8.onnx", "fwdpe_2view_int8.onnx"),
+                            ("hand_model.json", "fwdpe_1view.onnx", "fwdpe_2view.onnx"))
+            else:
+                required = tuple((name, "umetrack_1view_int8.onnx", "umetrack_2view_int8.onnx")
+                                 for name in ("umetrack_hand_model.json", "hand_model.json"))
+            if not any(all((folder / file).is_file() for file in files)
+                       for folder in directories for files in required):
+                issues.append(f"{backend} model files missing. See hands/README.md for the local model folder.")
+            cfg = config()
+            if cfg.get("HANDS_CAMERAS") == "color" or (cfg.get("HANDS_CAMERAS", "auto") == "auto"
+                                                       and cfg.get("HANDS_BRIGHT") == "color"):
+                issues.append("UmeFrame uses mono tracking cameras. Select Mono or set bright mode to All.")
+    if backend == "mercury":
         mercury = ROOT / "hands/build/mercury/libfh_mercury.so"
         verifier = ROOT / "hands/mercury/fetch-models.py"
         if not mercury.is_file():

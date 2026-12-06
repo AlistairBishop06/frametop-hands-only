@@ -9,7 +9,7 @@ Pointer	HANDS_PINCH_DRAG_OPEN_S	Drag release delay (s)	0.2	0:1	-
 Pointer	HANDS_GRIP_TAKEOVER_S	Grip takeover window (s)	0.1	0:1	-
 Pointer	HANDS_TOUCH_OVERLAY_KEYS	Extra Direct Touch overlay keys		text	-
 Tracking	PERFORMANCE	Performance preset	balanced	balanced|quality|power	track
-Tracking	HANDS_BACKEND	Tracking backend	mercury	mercury|legacy	track
+Tracking	HANDS_BACKEND	Tracking backend	auto	auto|quest3|umetrack|mediapipe|mercury|legacy	track
 Tracking	HANDS_TRACKING_HZ	Tracking rate limit	30	15:60	-
 Tracking	HANDS_MODEL	Legacy tracking model	latest	model	track
 Tracking	HANDS_MODELS	Legacy custom model directory		directory	track

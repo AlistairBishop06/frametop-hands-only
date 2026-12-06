@@ -38,6 +38,7 @@ struct Hand {
     V3 smooth[21]{};            // filtered (One Euro, see Tracker::smooth): publish these
     bool has_pts = false;
     bool mercury = false;
+    bool ume = false;
     double stereo_pinch[2] = {-1, -1}; // observed thumb-index and thumb-middle distances
     double model_pinch[2] = {-1, -1};  // Mercury solver distances before visual correction
     double model_curl[4] = {-1, -1, -1, -1};

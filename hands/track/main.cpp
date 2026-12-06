@@ -61,6 +61,7 @@
 #include "guided_calibration.h"
 #include "io.h"
 #include "mercury.h"
+#include "ume.h"
 #include "pinch.h"
 #include "record.h"
 #include "sides.h"
@@ -369,7 +370,7 @@ int main(int argc, char **argv) {
         }
         else {
             std::printf("usage: %s [--seconds N] [--threads N] [--int8] [--status S] [--models DIR] [--nice N] [--no-publish]\n"
-                        "          [--backend mercury|legacy] (Mercury by default)\n"
+                        "          [--backend auto|quest3|umetrack|mediapipe|mercury|legacy]\n"
                         "          [--no-gestures] (hands for the cutouts only: no pinches or grips)\n"
                         "          [--record DIR] [--record-for S] [--record-hz N] [--record-only] [--cpus 5,6,7]\n"
                         "          [--sides auto|0|1] (auto: tell from the hands which side camera is which; 1: exchange them,\n"
@@ -477,9 +478,10 @@ int main(int argc, char **argv) {
     auto has_models = [](const std::string &dir) {
         return access((dir + "/hand.ncnn.param").c_str(), R_OK) == 0 && access((dir + "/palm.ncnn.param").c_str(), R_OK) == 0;
     };
-    if (backend.empty()) backend = "mercury";
-    if (backend != "mercury" && backend != "legacy")
-        return std::fprintf(stderr, "HANDS_BACKEND must be mercury or legacy\n"), 1;
+    if (backend.empty()) backend = "auto";
+    const bool use_ume = backend == "auto" || backend == "quest3" || backend == "umetrack" || backend == "mediapipe";
+    if (!use_ume && backend != "mercury" && backend != "legacy")
+        return std::fprintf(stderr, "HANDS_BACKEND must be auto, quest3, umetrack, mediapipe, mercury or legacy\n"), 1;
     if (models.empty()) {
         const std::string pick = setting("HANDS_MODEL");
         const bool name_ok = !pick.empty() && pick.size() <= 64 && std::isalnum((unsigned char)pick[0]) &&
@@ -618,8 +620,23 @@ int main(int argc, char **argv) {
     const Mercury::Pair side_stereo{"slam_left", "slam_right"};
     const Mercury::Pair upper_stereo{"upper_left", "upper_right"};
     Mercury::Pair mono_stereo = have_sides ? side_stereo : upper_stereo;
+    std::optional<UmeTracker> ume;
+    if (track && use_ume) {
+        if (mode == Cams::Color || (switching && bright_cams == Cams::Color)) {
+            std::printf("UmeFrame uses the mono tracking cameras. Trying Mercury for the configured colour mode.\n");
+        } else {
+            const char *home = std::getenv("HOME");
+            std::string reason;
+            ume.emplace();
+            if (!ume->open(model_root + "../build/ume", home ? home : "", backend, setting("PERFORMANCE"),
+                           threads, used, reason)) {
+                if (!reason.empty()) std::fprintf(stderr, "UmeFrame unavailable: %s. Trying Mercury.\n", reason.c_str());
+                ume.reset();
+            }
+        }
+    }
     std::optional<Mercury> mercury;
-    if (track && backend == "mercury") {
+    if (track && !ume && backend != "legacy") {
         const char *home = std::getenv("HOME");
         const auto folder = home ? std::filesystem::path(home) / ".cache/framehands/models/mercury"
                                  : std::filesystem::path{};
@@ -635,7 +652,8 @@ int main(int argc, char **argv) {
             }
         }
     }
-    if (mercury) std::printf("tracking backend: Monado Mercury (CPU)\n");
+    if (ume) std::printf("tracking backend: %s\n", ume->name());
+    else if (mercury) std::printf("tracking backend: Monado Mercury (CPU)\n");
     else if (track) std::printf("tracking backend: legacy ncnn, %s%s, %d threads\n",
                                 models.c_str(), int8 ? " (int8)" : "", threads);
     std::optional<hand_calibration::Session> handCalibration;
@@ -758,6 +776,7 @@ int main(int argc, char **argv) {
         mono_delay_ns = -1;
         tracker.reset_stream();
         if (mercury) mercury->reset_stream();
+        if (ume) ume->reset();
         if (gestures_on) {
             const int64_t now = mono_ns();
             pinch.release(now);
@@ -864,7 +883,7 @@ int main(int argc, char **argv) {
     };
     const auto select_leading_pair = [&](bool upper) {
         const auto &pair = upper ? upper_stereo : side_stereo;
-        if (!mercury->add_pair(pair, used)) return;
+        if (mercury && !mercury->add_pair(pair, used)) return;
         upper_driving = upper;
         mono_stereo = pair;
         lead.assign(pair.begin(), pair.end());
@@ -1013,7 +1032,7 @@ int main(int argc, char **argv) {
                 pair_recovery = {};
             }
             suspend_offset = offset;
-            if (mercury && !parked && mode != Cams::Color && have_sides && have_upper_pair && !rec && !g_record) {
+            if ((mercury || ume) && !parked && mode != Cams::Color && have_sides && have_upper_pair && !rec && !g_record) {
                 const bool upper = pair_recovery.use_upper(recent_pair_time(side_stereo, t_flag_check),
                     recent_pair_time(upper_stereo, t_flag_check), upper_driving);
                 if (upper != upper_driving) select_leading_pair(upper);
@@ -1049,6 +1068,7 @@ int main(int argc, char **argv) {
                 std::fflush(stdout);
                 if (parked) {
                     if (mercury) mercury->reset();
+                    if (ume) ume->reset();
                     pair_preference = {};
                     // the hands are gone for every reader, and a gesture down ends, as lost
                     pub.write({}, mono_ns());
@@ -1092,7 +1112,8 @@ int main(int argc, char **argv) {
             switch_to(light.bright ? bright_cams : Cams::Mono, why);
         }
         // Ask fh-camd for the colour cameras' full rate while tracking or recording with them.
-        const bool want_color = !color.empty() &&
+        const bool color_allowed = !ume || rec || g_record;
+        const bool want_color = color_allowed && !color.empty() &&
                                 (((mercury && !calibrating) ? mode == Cams::Color : mode != Cams::Mono) ||
                                  rec || g_record);
         const bool fast_color = mercury && mode == Cams::Color && tracking_hz > framehands::kDefaultTrackingHz &&
@@ -1125,7 +1146,8 @@ int main(int argc, char **argv) {
                 }
         }
         const bool use_mono = mode != Cams::Color;
-        const bool use_color = (mercury && !rec && !g_record && !calibrating) ? mode == Cams::Color : mode != Cams::Mono;
+        const bool use_color = color_allowed && ((mercury && !rec && !g_record && !calibrating) ?
+                                                mode == Cams::Color : mode != Cams::Mono);
         const bool mono_driven = use_mono || rec || g_record || !track;
         std::map<std::string, Image> images;
         uint64_t tmin = UINT64_MAX, dq = 0;
@@ -1288,16 +1310,32 @@ int main(int argc, char **argv) {
         }
 
         last_capture_ns = tmin;
+        const uint64_t capture = fh_frames::capture_time(tmin, dq, raw_off);   // CLOCK_MONOTONIC
         std::vector<const Hand *> hands, acquired;
         std::vector<Seen> views, observations, flag_views;
         bool sample_sides = checking;
         const auto acquire = [&] {
             acquired = tracker.step(images, int64_t(tmin));
             observations = tracker.views_now();
-            next_acquisition_ns = tmin + (checking || mercury->hand_count() == 0 ? 120'000'000 : 250'000'000);
+            next_acquisition_ns = tmin + (checking || (mercury && mercury->hand_count() == 0) ? 120'000'000 : 250'000'000);
             ++acquisition_sets;
         };
-        if (mercury) {
+        if (ume) {
+            if (sides_changed) {
+                ume->reset();
+                sides_changed = false;
+            }
+            sample_sides = checking && (calibrating || tmin >= next_acquisition_ns);
+            if (calibrating || sample_sides) acquire();
+            if (!ume->step(images, capture, mono_ns(), tracker.skeleton(), skeleton, hands,
+                           flags ? &flag_views : nullptr)) {
+                std::fprintf(stderr, "UmeFrame unavailable while tracking. Using the legacy tracker.\n");
+                ume.reset();
+                tracker.reset_stream();
+                hands = tracker.step(images, int64_t(tmin));
+                views = tracker.views_now();
+            }
+        } else if (mercury) {
             if (sides_changed) {
                 // Do not reuse regions or velocities learned with the two images exchanged.
                 mercury->remove_pair(side_stereo);
@@ -1347,10 +1385,9 @@ int main(int argc, char **argv) {
             hands = tracker.step(images, int64_t(tmin));
             views = tracker.views_now();
         }
-        const uint64_t capture = fh_frames::capture_time(tmin, dq, raw_off);   // CLOCK_MONOTONIC
         std::vector<Seen> side_views;   // the tracker's views, plus the side check's own looks
         if (sample_sides) {
-            side_views = mercury ? observations : views;
+            side_views = mercury || ume ? observations : views;
             for (Seen &v : side_check.probe(nets, pool, images, side_views, int64_t(tmin))) side_views.push_back(v);
         }
         if (sample_sides && side_check.add(side_views, int64_t(tmin)) > 0) {
@@ -1377,17 +1414,19 @@ int main(int argc, char **argv) {
         }
         // a gesture down or closing gets the full rate, even while the palm holds still
         // and so does a reader that asks for it (want-hz)
-        const double interval = mercury ? mercury->interval() : tracker.interval();
+        // UmeFrame controls its search cadence internally. Keep feeding it
+        // camera frames so it can collect an asynchronous find promptly.
+        const double interval = ume ? 1 / 30.0 : mercury ? mercury->interval() : tracker.interval();
         const bool engaged = calibrating || pinch.engaged() || middle.engaged() || grip.engaged();
         const double period = std::max(1.0 / tracking_hz,
             std::min({interval, engaged ? 1 / 30.0 : 1.0, want_hz > 0 ? 1 / want_hz : 1.0}));
-        next_ns = mercury ? mercury_cadence.next(tmin, next_ns, uint64_t(period * 1e9)) :
+        next_ns = mercury || ume ? mercury_cadence.next(tmin, next_ns, uint64_t(period * 1e9)) :
                             tmin + uint64_t((period - 0.005) * 1e9);
         if (publish) pub.write(hands, capture);
         if (publish && gestures_on) gestures.write(pinch, grip, capture, &middle);
         if (status > 0 && dq) latency.push_back((mono_ns() - dq) / 1e6);
         if (flags)
-            flags->add(int64_t(tmin), int64_t(capture), -1, images, mercury ? flag_views : views,
+            flags->add(int64_t(tmin), int64_t(capture), -1, images, mercury || ume ? flag_views : views,
                        output_json(hands, gestures_on ? &pinch : nullptr, gestures_on ? &middle : nullptr, gestures_on ? &grip : nullptr));
         for (const Pinch::Event &e : grip.events)
             std::printf("grip  %s %-5s curl %.2f at %+.3f %+.3f %+.3f\n", e.side ? "right" : "left ", e.what, e.distance,
@@ -1409,19 +1448,21 @@ int main(int argc, char **argv) {
         const uint64_t now = mono_ns();
         if (status > 0 && (now - t_status) / 1e9 >= status) {
             const double dt = (now - t_status) / 1e9, cpu1 = cpu_seconds();
-            Stats &s = mercury ? mercury->stats : tracker.stats;
+            Stats &s = ume ? ume->stats : mercury ? mercury->stats : tracker.stats;
             std::sort(latency.begin(), latency.end());
             std::printf("%5.1fs %4.1f sets/s  hands %.2f views %zu  "
                         "step %4.1f ms  dequeue-to-publish p50/p95 %4.1f/%4.1f ms  resid %.1f mm  fit %.0f us  CPU %3.0f%%\n",
                         (now - start) / 1e9, s.sets / dt, s.sets ? hands_sum / s.sets : 0,
-                        mercury ? mercury->views() : tracker.views(), s.sets ? s.step_ms / s.sets : 0,
+                        ume ? ume->views() : mercury ? mercury->views() : tracker.views(), s.sets ? s.step_ms / s.sets : 0,
                         latency.empty() ? 0 : latency[latency.size() / 2],
                         latency.empty() ? 0 : latency[(latency.size() * 95 + 99) / 100 - 1],
                         resid_n ? resid_sum / resid_n : 0,
                         tracker.skeleton().fits ? tracker.skeleton().us_total / tracker.skeleton().fits : 0.0,
                         100 * (cpu1 - cpu0) / dt);
             tracker.skeleton().fits = 0, tracker.skeleton().us_total = 0;
-            if (mercury)
+            if (ume)
+                std::printf("        %s: %d sets with Frame calibration detector\n", ume->name(), acquisition_sets);
+            else if (mercury)
                 std::printf("        Mercury: %d sets with Frame detector, %d suspicious poses rejected\n",
                             acquisition_sets, s.lost);
             else
@@ -1472,7 +1513,7 @@ int main(int argc, char **argv) {
                             h->speed);
             std::fflush(stdout);
             s = Stats{};
-            if (mercury) tracker.stats = Stats{};
+            if (mercury || ume) tracker.stats = Stats{};
             acquisition_sets = 0;
             t_status = now, cpu0 = cpu1;
             latency.clear(), hands_sum = 0, resid_sum = 0, resid_n = 0, left_sets = right_sets = both_sets = 0;

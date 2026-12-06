@@ -129,6 +129,12 @@ if [[ -f $source_dir/hands/mercury/fetch-models.py ]]; then
     printf '%s\n' 'FrameHands will use legacy tracking. Rerun the installer to retry the Mercury model download.' >&2
   fi
 fi
+if [[ -d $source_dir/hands/build/ume ]]; then
+  for file in libfh_ume.so libfh_ume_onnxruntime.so models/palm_detection_lite.onnx models/hand_landmark_lite.onnx; do
+    [[ -s $source_dir/hands/build/ume/$file ]] || fail "the UmeFrame tracking engine is incomplete ($file)"
+  done
+  cp -a "$source_dir/hands/build/ume" "$stage/hands/build/"
+fi
 cp -a "$source_dir/renderer/build/framehands-view" "$stage/renderer/build/"
 cp -a "$source_dir/dashboard/build/framehands-dashboard" "$stage/dashboard/build/"
 cp -a "$source_dir/dashboard/assets/InterVariable.ttf" "$source_dir/dashboard/assets/Inter-LICENSE.txt" "$stage/dashboard/assets/"

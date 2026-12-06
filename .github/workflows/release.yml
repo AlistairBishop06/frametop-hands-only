@@ -35,7 +35,7 @@ jobs:
         if: steps.prebuilt.outputs.reused != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake ninja-build curl unzip pkg-config \
+          sudo apt-get install -y build-essential cmake ninja-build curl unzip pkg-config patchelf \
             libgbm-dev libdrm-dev libegl1-mesa-dev libgles2-mesa-dev libeigen3-dev libudev-dev libvulkan-dev glslang-tools
       - name: Fetch pinned OpenVR ARM64 API library
         if: steps.prebuilt.outputs.reused != 'true'
@@ -57,7 +57,9 @@ jobs:
             hands/build/mercury-deps/opencv
             hands/models/student
             hands/build/mercury-test-models
-          key: native-ubuntu22-${{ runner.arch }}-v1-${{ hashFiles('hands/Makefile', 'hands/models.pin', 'hands/mercury/build.sh', 'hands/mercury/fetch-models.py') }}
+            hands/build/ume-deps/umeframe-*
+            hands/build/ume-deps/ort-*
+          key: native-ubuntu22-${{ runner.arch }}-v1-${{ hashFiles('hands/Makefile', 'hands/models.pin', 'hands/mercury/build.sh', 'hands/mercury/fetch-models.py', 'hands/ume/build.sh') }}
       - name: Build and run offline tests
         if: steps.prebuilt.outputs.reused != 'true'
         env:
@@ -74,11 +76,18 @@ jobs:
         if: steps.prebuilt.outputs.reused != 'true'
         run: |
           file hands/build/fh-camd hands/build/fh-hands renderer/build/framehands-view dashboard/build/framehands-dashboard pointer/build/fh-input pointer/build/driver_fh_pointer.so
-          for bin in hands/build/fh-camd hands/build/fh-hands hands/build/mercury/libfh_mercury.so renderer/build/framehands-view dashboard/build/framehands-dashboard pointer/build/fh-input pointer/build/driver_fh_pointer.so; do
+          for bin in hands/build/fh-camd hands/build/fh-hands hands/build/mercury/libfh_mercury.so hands/build/ume/libfh_ume.so hands/build/ume/libfh_ume_onnxruntime.so renderer/build/framehands-view dashboard/build/framehands-dashboard pointer/build/fh-input pointer/build/driver_fh_pointer.so; do
             readelf -h "$bin" | grep -q AArch64
           done
           ! ldd renderer/build/framehands-view | grep -q 'not found'
           ! ldd hands/build/fh-hands | grep -q 'not found'
+          ! ldd hands/build/ume/libfh_ume.so | grep -q 'not found'
+          python3 - <<'PY'
+          from ctypes import CDLL
+
+          CDLL("./hands/build/ume/libfh_ume.so")
+          CDLL("./hands/build/mercury/libfh_mercury.so")
+          PY
       - name: Package release
         if: steps.prebuilt.outputs.reused != 'true'
         run: bash scripts/package.sh dist
@@ -93,6 +102,8 @@ jobs:
             hands/build/mercury-deps/opencv
             hands/models/student
             hands/build/mercury-test-models
+            hands/build/ume-deps/umeframe-*
+            hands/build/ume-deps/ort-*
           key: ${{ steps.native-cache.outputs.cache-primary-key }}
       - name: Upload workflow artifact
         if: github.ref_type != 'tag'

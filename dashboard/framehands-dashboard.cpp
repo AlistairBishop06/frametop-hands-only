@@ -483,7 +483,7 @@ void PaintAdvanced() {
         std::string value = advanced.Value(option);
         if (option.key == framehands::kTrackingRateKey) {
             const int hz = advancedRate.value_or(framehands::TrackingHz(value));
-            TextAt(84, box.y0 + 48, "Up to 60 Hz with Mercury and Color cameras", 20, muted);
+            TextAt(84, box.y0 + 48, "Mono cameras run at about 30 Hz. Mercury Color can reach 60 Hz.", 20, muted);
             const int x = kRateStart + (kRateEnd - kRateStart) * (hz - framehands::kMinTrackingHz) /
                                       (framehands::kMaxTrackingHz - framehands::kMinTrackingHz);
             const int y = (box.y0 + box.y1) / 2;
@@ -492,6 +492,15 @@ void PaintAdvanced() {
             RoundRect({x - 9, y - 9, x + 9, y + 9}, 9, teal);
             TextAt(1065, box.y0 + 13, std::to_string(hz) + " Hz", 26, teal);
             continue;
+        }
+        if (option.key == "HANDS_BACKEND") {
+            TextAt(84, box.y0 + 48, "Quest 3 and UmeTrack use mono cameras and local models.", 20, muted);
+            if (value == "auto") value = "Automatic";
+            if (value == "quest3") value = "Quest 3";
+            if (value == "umetrack") value = "UmeTrack";
+            if (value == "mediapipe") value = "MediaPipe";
+            if (value == "mercury") value = "Mercury";
+            if (value == "legacy") value = "Legacy";
         }
         if (value.empty()) value = "Default";
         if (choices.size() == 2 && (value == "0" || value == "1")) value = value == "1" ? "On" : "Off";

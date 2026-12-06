@@ -38,9 +38,9 @@ build/obj/%.o: track/%.cpp $(HDR) $(TRACK_LIBS)
 	@mkdir -p build/obj
 	$(CXX) $(CXXFLAGS) -c -o $@ $<
 
-build/fh-hands: track/main.cpp track/mercury.cpp mercury/engine.h $(TRACK_OBJ) $(HDR) $(TRACK_LIBS)
+build/fh-hands: track/main.cpp track/mercury.cpp mercury/engine.h track/ume.cpp ume/engine.h include/fh_head_pose.hpp $(TRACK_OBJ) $(HDR) $(TRACK_LIBS)
 	@mkdir -p build
-	$(CXX) $(CXXFLAGS) $(filter-out -static,$(LDFLAGS)) -o $@ track/main.cpp track/mercury.cpp $(TRACK_OBJ) $(LDLIBS) -ldl
+	$(CXX) $(CXXFLAGS) $(filter-out -static,$(LDFLAGS)) -o $@ track/main.cpp track/mercury.cpp track/ume.cpp $(TRACK_OBJ) $(LDLIBS) -ldl
 
 build/sides-test: tests/sides_test.cpp $(TRACK_OBJ) $(HDR) $(TRACK_LIBS)
 	@mkdir -p build
@@ -58,7 +58,7 @@ build/flagbuf-test: tests/flagbuf_test.cpp $(TRACK_OBJ) $(HDR) $(TRACK_LIBS)
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) -o $@ tests/flagbuf_test.cpp $(TRACK_OBJ) $(LDLIBS)
 
-build/shm-test: tests/shm_test.cpp include/fh_shm.hpp
+build/shm-test: tests/shm_test.cpp include/fh_shm.hpp include/fh_head_pose.hpp
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ tests/shm_test.cpp
 
