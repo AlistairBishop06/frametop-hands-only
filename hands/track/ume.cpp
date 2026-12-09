@@ -136,10 +136,19 @@ bool UmeTracker::step(const std::map<std::string, Image> &images, uint64_t captu
         ++hand.frames;
         if (fit) {
             const int signed_side = side ? 1 : -1;
-            if (skeleton.calibration(signed_side).settled() == 1)
-                skeleton.update(hand.fit, hand.pts, side == 1, hand.right_score, 1, -1, nullptr,
-                                {}, hand.scale, int64_t(capture));
-            else skeleton.observe(hand.fit, hand.pts, signed_side, -1, int64_t(capture));
+            V3 model[21];
+            std::copy_n(hand.pts, 21, model);
+            if (skeleton.calibration(signed_side).settled() == 1) {
+                const auto shape = skeleton.shape(signed_side, hand.scale);
+                for (int j = 1; j < 21; ++j) {
+                    const int parent = j % 4 == 1 ? 0 : j - 1;
+                    const V3 bone = hand.pts[j] - hand.pts[parent];
+                    const double length = norm(bone);
+                    model[j] = model[parent] + (length > 1e-6 ?
+                        bone * (shape.len[j - 1] / length) : bone);
+                }
+            }
+            skeleton.observe(hand.fit, model, signed_side, -1, int64_t(capture));
         }
         active.push_back(&hand);
         if (!flag_views) continue;

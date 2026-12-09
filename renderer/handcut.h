@@ -64,6 +64,7 @@ struct Hand {
     bool right = false;       // fh_hand_t's side (the gestures file's slots follow it)
     bool stereo = false;      // seen by two or more cameras (one view's depth is 2-6 cm off)
     bool nativePose = false;
+    bool umePose = false;
     bool fit = false;         // the fitted skeleton (fh_hands version 2); else the landmarks
     float confidence = 0;
     int64_t captureNs = 0;    // CLOCK_MONOTONIC: when the cameras saw it

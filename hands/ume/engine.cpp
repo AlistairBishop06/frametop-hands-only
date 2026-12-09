@@ -67,13 +67,23 @@ extern "C" EXPORT void *fh_ume_open_v1(const UmeCamera *cameras, size_t count, c
         const auto folder = std::filesystem::path(models);
         if (!std::filesystem::is_regular_file(folder / (std::string(prefix) + "scale" + suffix)))
             cfg.set("umetrack_hand_scale", "1");
-        if (std::string(preset) == "quality") {
+        if (std::string(preset) != "power") {
             cfg.set("umetrack_half_rate", "0");
             cfg.set("umetrack_low_hand_m", "0");
         }
         // Retain UmeFrame's real camera-frame tracking. FrameHands runs its own
         // interpolation, gesture thresholds and prediction from measured poses.
-        cfg.set("umetrack_emm", "0");
+        if (choice == "meta" || choice == "meta_int8") {
+            const auto motion = folder / "emm_v1_q.onnx";
+            std::error_code ec;
+            if (std::string(preset) == "quality" && std::filesystem::is_regular_file(motion, ec)) {
+                cfg.set("umetrack_emm", "1");
+                cfg.set("umetrack_emm_model", motion.string());
+                cfg.set("umetrack_emm_half_rate", "0");
+                cfg.set("umetrack_emm_bridge", "0");
+                cfg.set("umetrack_emm_lookahead", "0");
+            }
+        }
         std::string reason;
         if (engine->start(reason)) return engine.release();
         std::snprintf(error, error_size, "%s", reason.c_str());

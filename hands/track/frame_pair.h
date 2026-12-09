@@ -12,6 +12,40 @@ struct Stamp {
     uint64_t frame = 0, capture = 0, dequeue = 0;
 };
 
+inline constexpr uint64_t kUmeSkewNs = 4'000'000;
+
+template<size_t Views, size_t Slots>
+std::array<Stamp, Views> latest_ume_set(const std::array<std::array<Stamp, Slots>, Views> &cameras,
+                                        uint64_t earliest) {
+    std::array<Stamp, Views> best{};
+    uint64_t newest = 0;
+    size_t coverage = 0;
+    for (const auto &camera : cameras) {
+        for (const auto &seed : camera) {
+            if (!seed.frame || seed.capture < earliest) continue;
+            if (seed.capture + kUmeSkewNs < newest) continue;
+            std::array<Stamp, Views> set{};
+            size_t count = 0;
+            for (size_t i = 0; i < Views; ++i) {
+                for (const auto &stamp : cameras[i]) {
+                    if (!stamp.frame || stamp.capture < seed.capture ||
+                        stamp.capture - seed.capture > kUmeSkewNs) continue;
+                    set[i] = stamp;
+                    ++count;
+                    break;
+                }
+            }
+            if (!coverage || seed.capture > newest + kUmeSkewNs || count > coverage ||
+                (count == coverage && seed.capture > newest)) {
+                best = set;
+                newest = seed.capture;
+                coverage = count;
+            }
+        }
+    }
+    return best;
+}
+
 inline uint64_t capture_time(uint64_t raw_capture, uint64_t dequeued, int64_t raw_offset) {
     const int64_t mapped = int64_t(raw_capture) - raw_offset;
     const int64_t age = int64_t(dequeued) - mapped;

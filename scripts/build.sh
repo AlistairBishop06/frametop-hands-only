@@ -7,7 +7,7 @@ export CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}
 "$root/hands/models.sh" fetch
 make -C "$root/hands" -j "$CMAKE_BUILD_PARALLEL_LEVEL" check all
 bash "$root/hands/mercury/build.sh"
-bash "$root/hands/ume/build.sh"
+make -C "$root/hands" ume
 if (( CMAKE_BUILD_PARALLEL_LEVEL < 3 )); then
     for component in renderer pointer dashboard; do bash "$root/$component/build.sh"; done
 else

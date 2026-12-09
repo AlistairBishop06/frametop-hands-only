@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+ncnn=${NCNN_ROOT:?Run make -C hands ume}
 work=$here/../build/ume-deps
 out=$here/../build/ume
-rev=20489d97723d3d6640b818a7b818bf8f2045a11b
+rev=e5ca07ae9df91d70e44e90c5563a96115c7f9c89
 ort_version=1.23.1
 ort_sha=e04551ecddfd42e1922c8cb916f5faf2c229ae5edfe2fe883cc1193c52e16a28
 case $(uname -m) in
@@ -52,13 +53,18 @@ if [[ ! -f $runtime ]]; then
 fi
 native_build=$work/native-$arch
 cmake -S "$here" -B "$native_build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DUMEFRAME="$src" -DORT_INCLUDE="$ort/build/native/include" -DORT_LIBRARY="$runtime"
+    -U ncnn_DIR \
+    -DUMEFRAME="$src" -DORT_INCLUDE="$ort/build/native/include" -DORT_LIBRARY="$runtime" \
+    -DNCNN_ROOT="$ncnn"
 cmake --build "$native_build"
 cp "$native_build/libfh_ume.so" "$runtime" "$native/libonnxruntime_providers_shared.so" "$out/"
 rm -f "$out/libonnxruntime.so" "$out/libonnxruntime.so.1"
 cp "$src/LICENSE" "$out/licenses/UmeFrame-LICENSE"
 cp "$src/third_party/umetrack/LICENSE" "$out/licenses/UmeTrack-LICENSE"
+cp "$ncnn/LICENSE.txt" "$out/licenses/ncnn-LICENSE"
 cp "$ort/LICENSE" "$out/licenses/ONNXRuntime-LICENSE"
 cp "$ort/ThirdPartyNotices.txt" "$out/licenses/ONNXRuntime-ThirdPartyNotices.txt"
 cp "$src/third_party/mediapipe/"{README.md,LICENSE,palm_detection_lite.onnx,hand_landmark_lite.onnx} "$out/models/"
-LD_LIBRARY_PATH="$out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$native_build/fh-ume-test" "$out/models"
+cp "$src/third_party/mediapipe/"{palm_detection_lite,hand_landmark_lite}.ncnn.{param,bin} "$out/models/"
+LD_LIBRARY_PATH="$out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$native_build/fh-ume-test" "$out/models" 2>&1 | tee "$native_build/smoke.log"
+grep -Fq 'palm detector and landmarks in ncnn' "$native_build/smoke.log"

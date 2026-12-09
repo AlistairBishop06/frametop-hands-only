@@ -214,6 +214,7 @@ void Hands::Ingest(const fh_hands_t &v1, const fh_hand_fit_t *fits, const fh_ges
         h.right = in.flags & FH_HAND_RIGHT;
         h.stereo = in.flags & FH_HAND_STEREO;
         h.nativePose = in.flags & (FH_HAND_MERCURY | FH_HAND_UME);
+        h.umePose = in.flags & FH_HAND_UME;
         h.confidence = in.confidence;
         h.captureNs = captureNs_;
         const fh_hand_fit_t *f = fits && (fits[k].flags & FH_FIT_VALID) && fits[k].id == in.id ? &fits[k] : nullptr;

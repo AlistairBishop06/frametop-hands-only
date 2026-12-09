@@ -2,13 +2,14 @@
 #   make          fh-camd (the camera broker) and fh-hands (the tracker)
 #   make check    builds and runs the C++ unit tests (tests/sides_test.cpp, tests/skeleton_test.cpp,
 #                 tests/pinch_test.cpp, tests/flagbuf_test.cpp)
-# The first build fetches ncnn's source (release NCNN_TAG, commit e54f7b1f88434e1d844ea0551b880a1cfb079ce1)
-# and builds it into build/ncnn-serial, which takes a few minutes. The download is the release's
+# The first build fetches the ncnn release used by UmeFrame and builds it
+# into a versioned folder under build/ncnn-serial. The download is the release's
 # full-source zip, checked by NCNN_SHA256 (the digest GitHub lists for that asset). NCNN=DIR
 # uses an ncnn install already built instead.
-NCNN_TAG  = 20260526
-NCNN_SHA256 = 754659d6fe65545cf2ef4483ffb84526fea631f8764c44b150f1601d0fb4004b
-NCNN     ?= build/ncnn-serial/install
+NCNN_TAG  = 20261020
+NCNN_SHA256 = 699d9acc67489eee0993a551ca1ebc247bbf0f4e33babe1dec810e6a9a52b988
+NCNN_BUILD = build/ncnn-serial/$(NCNN_TAG)
+NCNN     ?= $(NCNN_BUILD)/install
 
 # JsonCpp 1.9.6, pinned to the source archive and digest used by protobuf.
 # Ubuntu's libjsoncpp-dev has headers but no static libjsoncpp.a on ARM64.
@@ -29,6 +30,9 @@ HDR   = $(wildcard track/*.h) camd/fhring.h include/fh_hands.h include/fh_gestur
 TRACK_LIBS = $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
 
 all: build/fh-camd build/fh-hands
+
+ume: $(NCNN)/lib/libncnn.a
+	NCNN_ROOT="$(abspath $(NCNN))" bash ume/build.sh
 
 build/fh-camd: $(CAMD) camd/tp.h camd/xrcams.h camd/fhring.h ../config/ft_conf.h
 	@mkdir -p build
@@ -86,16 +90,17 @@ check: build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test 
 
 # Each extractor already runs on one worker. Build serial kernels so every
 # layer avoids OpenMP dispatch. Keep OpenMP linking for NCNN= overrides.
-build/ncnn-serial/install/lib/libncnn.a:
-	rm -rf build/ncnn-serial && mkdir -p build/ncnn-serial
-	curl -fsSL -o build/ncnn-serial/src.zip https://github.com/Tencent/ncnn/releases/download/$(NCNN_TAG)/ncnn-$(NCNN_TAG)-full-source.zip
-	echo "$(NCNN_SHA256)  build/ncnn-serial/src.zip" | sha256sum -c --quiet
-	unzip -q build/ncnn-serial/src.zip -d build/ncnn-serial/src && rm build/ncnn-serial/src.zip
-	cmake -S build/ncnn-serial/src -B build/ncnn-serial/build -G Ninja -Wno-dev -DCMAKE_BUILD_TYPE=Release \
-	  -DCMAKE_INSTALL_PREFIX="$(CURDIR)/build/ncnn-serial/install" -DCMAKE_INSTALL_LIBDIR=lib -DNCNN_VULKAN=OFF \
+$(NCNN_BUILD)/install/lib/libncnn.a:
+	mkdir -p $(NCNN_BUILD)
+	curl -fsSL -o $(NCNN_BUILD)/src.zip https://github.com/Tencent/ncnn/releases/download/$(NCNN_TAG)/ncnn-$(NCNN_TAG)-full-source.zip
+	echo "$(NCNN_SHA256)  $(NCNN_BUILD)/src.zip" | sha256sum -c --quiet
+	unzip -oq $(NCNN_BUILD)/src.zip -d $(NCNN_BUILD)/src && rm $(NCNN_BUILD)/src.zip
+	cmake -S $(NCNN_BUILD)/src -B $(NCNN_BUILD)/build -G Ninja -Wno-dev -DCMAKE_BUILD_TYPE=Release \
+	  -DCMAKE_INSTALL_PREFIX="$(CURDIR)/$(NCNN_BUILD)/install" -DCMAKE_INSTALL_LIBDIR=lib -DNCNN_VULKAN=OFF \
 	  -DNCNN_OPENMP=OFF -DNCNN_INT8=ON -DNCNN_SIMPLEOCV=ON -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF \
-	  -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_PYTHON=OFF > build/ncnn-serial/cmake.log
-	cmake --build build/ncnn-serial/build --target install > build/ncnn-serial/build.log
+	  -DNCNN_BUILD_BENCHMARK=OFF -DNCNN_BUILD_TESTS=OFF -DNCNN_PYTHON=OFF > $(NCNN_BUILD)/cmake.log
+	cmake --build $(NCNN_BUILD)/build --target install > $(NCNN_BUILD)/build.log
+	cp $(NCNN_BUILD)/src/LICENSE.txt $(NCNN_BUILD)/install/LICENSE.txt
 
 # Use one known static JsonCpp build, independent of distro dev packages.
 build/jsoncpp/install/lib/libjsoncpp.a:
@@ -113,4 +118,4 @@ clean:
 	rm -f build/fh-camd build/fh-hands build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test
 	rm -f $(TRACK_OBJ)
 
-.PHONY: all check clean
+.PHONY: all check clean ume

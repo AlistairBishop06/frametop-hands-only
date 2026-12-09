@@ -777,6 +777,44 @@ void TestMercuryStabilizer() {
     NEAR(reacquired.p[0][2], hand.p[0][2], 1e-6);
 }
 
+void TestUmePlayback() {
+    constexpr int64_t ms = 1'000'000, start = 1000 * ms;
+    auto rest = Demo("open", true);
+    rest.id = 7;
+    rest.captureNs = start;
+    rest.umePose = rest.nativePose = true;
+    handhold::UmePlayback playback;
+    playback.Push(rest, start + 18 * ms, 0.5, false);
+    const auto first = playback.At(start + 18 * ms);
+    for (int j = 0; j < 21; ++j)
+        NEAR(Dist(first.p[j], rest.p[j]), 0, 1e-6);
+
+    auto moved = rest;
+    moved.captureNs += 33 * ms;
+    for (auto &p : moved.p) p[0] += 0.025f;
+    playback.Push(moved, start + 51 * ms, 0.5, false);
+    const auto earlier = playback.At(start + 61 * ms);
+    const auto later = playback.At(start + 72 * ms);
+    CHECK(earlier.p[0][0] > first.p[0][0]);
+    CHECK(later.p[0][0] > earlier.p[0][0]);
+    CHECK(later.p[0][0] < moved.p[0][0]);
+    for (int j = 1; j < 21; ++j) {
+        const int parent = j % 4 == 1 ? 0 : j - 1;
+        NEAR(Dist(later.p[j], later.p[parent]), Dist(rest.p[j], rest.p[parent]), 1e-6);
+    }
+    const auto late = playback.At(start + 140 * ms);
+    const auto stalled = playback.At(start + 240 * ms);
+    NEAR(Dist(late.p[0], stalled.p[0]), 0, 1e-6);
+
+    // A new hand or a camera clock reset must not interpolate through the
+    // old track, even when the new exposure stamp is earlier.
+    rest.id++;
+    playback.Push(rest, start + 260 * ms, 0.5, false);
+    const auto reacquired = playback.At(start + 260 * ms);
+    CHECK(reacquired.id == rest.id);
+    NEAR(Dist(reacquired.p[0], rest.p[0]), 0, 1e-6);
+}
+
 void TestBoneRoll() {
     auto hand = HeldHand(0);
     hand.p[6][1] = hand.p[5][1] + 0.035f;
@@ -833,6 +871,7 @@ int main() {
     TestHold();
     TestMercuryDisplay();
     TestMercuryStabilizer();
+    TestUmePlayback();
     TestBoneRoll();
     TestPinchDisplay();
     TestRobot();

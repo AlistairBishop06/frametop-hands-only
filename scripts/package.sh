@@ -57,7 +57,10 @@ for required in install.sh framehands .framehands-source-commit .framehands-rele
     hands/build/mercury/libfh_mercury.so hands/build/mercury/licenses/Monado/BSL-1.0.txt \
     hands/build/ume/libfh_ume.so hands/build/ume/libfh_ume_onnxruntime.so hands/build/ume/libonnxruntime_providers_shared.so \
     hands/build/ume/licenses/UmeFrame-LICENSE hands/build/ume/licenses/UmeTrack-LICENSE hands/build/ume/licenses/ONNXRuntime-LICENSE hands/build/ume/licenses/ONNXRuntime-ThirdPartyNotices.txt \
+    hands/build/ume/licenses/ncnn-LICENSE \
     hands/build/ume/models/palm_detection_lite.onnx hands/build/ume/models/hand_landmark_lite.onnx hands/build/ume/models/LICENSE \
+    hands/build/ume/models/palm_detection_lite.ncnn.param hands/build/ume/models/palm_detection_lite.ncnn.bin \
+    hands/build/ume/models/hand_landmark_lite.ncnn.param hands/build/ume/models/hand_landmark_lite.ncnn.bin \
     renderer/build/framehands-view dashboard/build/framehands-dashboard dashboard/assets/InterVariable.ttf dashboard/assets/Inter-LICENSE.txt dashboard/assets/hand-model-previews.rgb \
     pointer/build/fh-input pointer/build/driver_fh_pointer.so pointer/actions/eye-gaze.json pointer/actions/bindings-frame-hmd.json \
     renderer/assets/hands/valve/left.rgba renderer/assets/hands/valve/right.rgba \

@@ -23,6 +23,15 @@ int main() {
     assert(fh_frames::capture_time(40 * ms, 300 * ms, 30 * ms) == 300 * ms);
     assert(fh_frames::capture_time(360 * ms, 300 * ms, 30 * ms) == 300 * ms);
 
+    const std::array<Slots, 4> rig{a, b, Slots{{{9, 103 * ms}}}, Slots{}};
+    const auto group = fh_frames::latest_ume_set(rig, 90 * ms);
+    assert(group[0].frame == 9 && group[2].frame == 9);
+    assert(!group[1].frame && !group[3].frame);
+    const auto single = fh_frames::latest_ume_set(rig, 100 * ms);
+    assert(single[2].frame == 9 && !single[0].frame);
+    const auto expired = fh_frames::latest_ume_set(rig, 104 * ms);
+    for (const auto &stamp : expired) assert(!stamp.frame);
+
     fh_frames::PairRecovery recovery;
     assert(!recovery.use_upper(100, 100, false));
     assert(!recovery.use_upper(0, 200, false));

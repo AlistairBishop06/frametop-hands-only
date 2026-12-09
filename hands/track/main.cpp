@@ -709,7 +709,8 @@ int main(int argc, char **argv) {
             if (follow_in_step && follow_rate < 0.5) {
                 follow_in_step = false;
                 for (const std::string &name : follow) tracker.drop_camera(name);
-                std::printf("camera pairs out of step: tracking with the %s pair alone\n", upper_driving ? "upper" : "side");
+                if (ume) std::printf("camera pairs out of step: using matched camera subsets\n");
+                else std::printf("camera pairs out of step: tracking with the %s pair alone\n", upper_driving ? "upper" : "side");
                 std::fflush(stdout);
             } else if (!follow_in_step && follow_rate > 0.95) {
                 follow_in_step = true;
@@ -1032,7 +1033,7 @@ int main(int argc, char **argv) {
                 pair_recovery = {};
             }
             suspend_offset = offset;
-            if ((mercury || ume) && !parked && mode != Cams::Color && have_sides && have_upper_pair && !rec && !g_record) {
+            if (mercury && !parked && mode != Cams::Color && have_sides && have_upper_pair && !rec && !g_record) {
                 const bool upper = pair_recovery.use_upper(recent_pair_time(side_stereo, t_flag_check),
                     recent_pair_time(upper_stereo, t_flag_check), upper_driving);
                 if (upper != upper_driving) select_leading_pair(upper);
@@ -1152,7 +1153,57 @@ int main(int argc, char **argv) {
         std::map<std::string, Image> images;
         uint64_t tmin = UINT64_MAX, dq = 0;
 
-        if (mono_driven) {
+        if (ume && !rec && !g_record) {
+            // UmeFrame can track from a subset of the rig. Don't keep an
+            // entire exposure waiting for a missing or out-of-step view.
+            std::array<std::array<fh_frames::Stamp, FH_RING_SLOTS>, 4> cameras{};
+            std::array<const std::string *, 4> names{};
+            size_t count = 0;
+            uint64_t newest_capture = 0;
+            for (const auto &[name, cam] : index) {
+                if (count == cameras.size()) break;
+                names[count] = &name;
+                auto &recent = cameras[count++];
+                recent = recent_frames(cam, last[name]);
+                const auto &latest = recent[0];
+                if (latest.frame && latest.dequeue <= now0 && now0 - latest.dequeue < 150'000'000 &&
+                    latest.capture > newest_capture) newest_capture = latest.capture;
+                for (auto &stamp : recent)
+                    if (stamp.dequeue > now0 || now0 - stamp.dequeue > 90'000'000) stamp = {};
+            }
+            if (newest_capture && last_capture_ns > newest_capture + 150'000'000) reset_capture();
+            // Allow the mono cameras' natural cadence at the nominal 30 Hz
+            // setting. Reject another cohort from the same camera period.
+            const uint64_t earliest = std::max(next_ns, last_capture_ns ? last_capture_ns + 22'000'000 : 0);
+            const auto frames = fh_frames::latest_ume_set(cameras, earliest);
+            size_t views = 0;
+            uint64_t first_dq = now0, tmax = 0;
+            for (const auto &stamp : frames) {
+                if (!stamp.frame) continue;
+                ++views;
+                tmin = std::min(tmin, stamp.capture);
+                tmax = std::max(tmax, stamp.capture);
+                first_dq = std::min(first_dq, stamp.dequeue);
+                dq = std::max(dq, stamp.dequeue);
+            }
+            const size_t expected = follow_in_step || !have_sides ? count : std::min<size_t>(2, count);
+            if (!views || (views < expected && now0 - first_dq < 8'000'000)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            for (size_t i = 0; i < count; ++i) {
+                if (!frames[i].frame) continue;
+                const auto &name = *names[i];
+                const int cam = index.at(name);
+                fh_ring_slot_t meta;
+                if (!ring.read(cam, frames[i].frame, pixels[name], &meta)) continue;
+                const auto &c = ring.camera(cam);
+                images[name] = {pixels[name].data(), int(c.width), int(c.height), int(c.width)};
+                last[name] = frames[i].frame;
+            }
+            if (images.empty()) continue;
+            note_step(tmin, tmax);
+        } else if (mono_driven) {
             // a new frame set: the side pair has newer frames, taken at the same moment (see lead)
             std::map<std::string, uint64_t> latest;
             bool ready = true;
@@ -1420,8 +1471,9 @@ int main(int argc, char **argv) {
         const bool engaged = calibrating || pinch.engaged() || middle.engaged() || grip.engaged();
         const double period = std::max(1.0 / tracking_hz,
             std::min({interval, engaged ? 1 / 30.0 : 1.0, want_hz > 0 ? 1 / want_hz : 1.0}));
-        next_ns = mercury || ume ? mercury_cadence.next(tmin, next_ns, uint64_t(period * 1e9)) :
-                            tmin + uint64_t((period - 0.005) * 1e9);
+        if (ume && tracking_hz >= framehands::kDefaultTrackingHz) next_ns = 0;
+        else if (mercury || ume) next_ns = mercury_cadence.next(tmin, next_ns, uint64_t(period * 1e9));
+        else next_ns = tmin + uint64_t((period - 0.005) * 1e9);
         if (publish) pub.write(hands, capture);
         if (publish && gestures_on) gestures.write(pinch, grip, capture, &middle);
         if (status > 0 && dq) latency.push_back((mono_ns() - dq) / 1e6);
@@ -1482,8 +1534,8 @@ int main(int argc, char **argv) {
                             !rec ? "" : ("  recorded " + std::to_string(rec->written()) + " dropped " +
                                          std::to_string(rec->dropped())).c_str());
             if (!follow.empty() && !follow_in_step)
-                std::printf("        upper cameras out of step with the side ones (met %.0f%% of sets lately): side pair alone\n",
-                            100 * follow_rate);
+                std::printf("        camera pairs out of step (met %.0f%% of sets lately): %s\n",
+                            100 * follow_rate, ume ? "using matched views" : "using one pair");
             if (flags) {
                 const FlagBuffer::Stats fs = flags->stats();
                 std::printf("        flag buffer: %zu sets, %zu crops (%zu ghosts) in %.1f MB, %.0f us a crop, %zu dropped, %zu flags written%s%s\n",
