@@ -32,6 +32,8 @@ public:
         rotation_.reset();
         for (auto &joint : joints_) joint.reset();
         raw_.fill({});
+        jointMotion_.fill({});
+        movingUntil_.fill(0);
         gaps_.fill(33'333'333);
         nextGap_ = 0;
         gap_ = 33'333'333;
@@ -53,7 +55,6 @@ public:
         preset.joint_rot.min_cutoff_hz *= strength;
         wrist_.set_params(preset.root_pos);
         rotation_.set_params(preset.root_rot);
-        for (auto &joint : joints_) joint.set_params(preset.joint_rot);
 
         const auto t = hand.captureNs;
         const Vec wrist = Point(hand.p[0]);
@@ -74,7 +75,28 @@ public:
                 const int j = base + k, segment = 3 * finger + k;
                 const Vec offset = fht::rotate(inv, Point(hand.p[j + 1]) - Point(hand.p[j]));
                 const float length = fht::length(offset);
-                if (length > 1e-6f) raw_[segment] = Along(raw_[segment], offset * (1.0f / length));
+                auto params = preset.joint_rot;
+                if (length > 1e-6f) {
+                    const Quat next = Along(raw_[segment], offset * (1.0f / length));
+                    if (!samples_.empty()) {
+                        const Vec change = RotationFilter::rotvec(raw_[segment], next);
+                        const Vec previous = jointMotion_[segment];
+                        const float size = fht::length(change), last = fht::length(previous);
+                        const float agreement = fht::dot(previous, change);
+                        // A sustained bend moves along the same axis in
+                        // successive frames. Alternating noise gets the
+                        // original stationary cutoff.
+                        if (size >= 0.018f && last >= 0.018f && agreement > 0.7f * size * last)
+                            movingUntil_[segment] = t + 72'000'000;
+                        else if (size >= 0.018f && last >= 0.018f && agreement < 0)
+                            movingUntil_[segment] = 0;
+                        jointMotion_[segment] = change;
+                    }
+                    raw_[segment] = next;
+                }
+                if (t < movingUntil_[segment])
+                    params.min_cutoff_hz = std::max(params.min_cutoff_hz, 5.0f * strength);
+                joints_[segment].set_params(params);
                 sample.segments[segment] = joints_[segment].filter(raw_[segment], t);
                 sample.lengths[segment] = length;
             }
@@ -164,6 +186,8 @@ private:
     RotationFilter rotation_;
     std::array<RotationFilter, 15> joints_;
     std::array<Quat, 15> raw_{};
+    std::array<Vec, 15> jointMotion_{};
+    std::array<int64_t, 15> movingUntil_{};
     std::array<int64_t, 5> gaps_{33'333'333, 33'333'333, 33'333'333, 33'333'333, 33'333'333};
     size_t nextGap_ = 0;
     double gap_ = 33'333'333, age_ = 0, delay_ = 0;

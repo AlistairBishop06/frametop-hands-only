@@ -78,7 +78,11 @@ build/xrcams-test: tests/xrcams_test.c camd/xrcams.c camd/xrcams.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -o $@ tests/xrcams_test.c
 
-check: build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test
+build/ume-fingers-test: tests/ume_fingers_test.cpp track/ume_fingers.h track/mercury_pose.h track/mercury_stability.h track/geom.h
+	@mkdir -p build
+	$(CXX) $(CXXFLAGS) -o $@ $<
+
+check: build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test build/ume-fingers-test
 	build/sides-test
 	build/skeleton-test
 	build/pinch-test
@@ -87,6 +91,7 @@ check: build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test 
 	build/xrcams-test
 	build/frame-pair-test
 	build/mercury-stability-test
+	build/ume-fingers-test
 
 # Each extractor already runs on one worker. Build serial kernels so every
 # layer avoids OpenMP dispatch. Keep OpenMP linking for NCNN= overrides.
@@ -116,6 +121,7 @@ build/jsoncpp/install/lib/libjsoncpp.a:
 
 clean:
 	rm -f build/fh-camd build/fh-hands build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test
+	rm -f build/ume-fingers-test
 	rm -f $(TRACK_OBJ)
 
 .PHONY: all check clean ume

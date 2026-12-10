@@ -627,7 +627,7 @@ int main(int argc, char **argv) {
         } else {
             const char *home = std::getenv("HOME");
             std::string reason;
-            ume.emplace();
+            ume.emplace(nets, pool);
             if (!ume->open(model_root + "../build/ume", home ? home : "", backend, setting("PERFORMANCE"),
                            threads, used, reason)) {
                 if (!reason.empty()) std::fprintf(stderr, "UmeFrame unavailable: %s. Trying Mercury.\n", reason.c_str());
@@ -1513,7 +1513,9 @@ int main(int argc, char **argv) {
                         100 * (cpu1 - cpu0) / dt);
             tracker.skeleton().fits = 0, tracker.skeleton().us_total = 0;
             if (ume)
-                std::printf("        %s: %d sets with Frame calibration detector\n", ume->name(), acquisition_sets);
+                std::printf("        %s: %d sets with Frame calibration detector, %d stereo finger checks (%.1f ms avg)\n",
+                            ume->name(), acquisition_sets, s.hand_batches,
+                            s.hand_batches ? s.hand_ms / s.hand_batches : 0);
             else if (mercury)
                 std::printf("        Mercury: %d sets with Frame detector, %d suspicious poses rejected\n",
                             acquisition_sets, s.lost);

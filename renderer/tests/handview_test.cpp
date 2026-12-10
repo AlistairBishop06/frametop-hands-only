@@ -815,6 +815,49 @@ void TestUmePlayback() {
     NEAR(Dist(reacquired.p[0], rest.p[0]), 0, 1e-6);
 }
 
+void TestUmeFingerMotion() {
+    constexpr int64_t ms = 1'000'000, start = 1000 * ms;
+    auto rest = Demo("open", true);
+    rest.captureNs = start;
+    rest.umePose = rest.nativePose = true;
+    for (int base : {9, 13}) {
+        const auto bend = [&](double angle, int frame) {
+            auto h = rest;
+            h.captureNs = start + frame * 33 * ms;
+            for (int i = 1; i <= 3; ++i) {
+                const int j = base + i;
+                const double y = rest.p[j][1] - rest.p[j - 1][1], z = rest.p[j][2] - rest.p[j - 1][2];
+                const double c = std::cos(angle * i), s = std::sin(angle * i);
+                h.p[j][1] = h.p[j - 1][1] + float(y * c - z * s);
+                h.p[j][2] = h.p[j - 1][2] + float(y * s + z * c);
+            }
+            return h;
+        };
+        handhold::UmePlayback playback;
+        playback.Push(rest, start + 18 * ms, 0.5, false);
+        for (int frame = 1; frame <= 8; ++frame) {
+            const auto sample = bend(0.036 * frame, frame);
+            playback.Push(sample, sample.captureNs + 18 * ms, 0.5, false);
+            const auto shown = playback.At(sample.captureNs + 53 * ms);
+            if (frame < 5) continue;
+            const double travel = Dist(sample.p[base + 3], rest.p[base + 3]);
+            CHECK(Dist(shown.p[base + 3], sample.p[base + 3]) < 0.40 * travel);
+            for (int j = 0; j < 21; ++j) {
+                if (j <= base || j > base + 3) NEAR(Dist(shown.p[j], rest.p[j]), 0, 1e-6);
+                else NEAR(Dist(shown.p[j], shown.p[j - 1]), Dist(rest.p[j], rest.p[j - 1]), 1e-6);
+            }
+        }
+        playback.Reset();
+        playback.Push(rest, start + 18 * ms, 0.5, false);
+        for (int frame = 1; frame <= 12; ++frame) {
+            const auto sample = bend(frame % 2 ? 0.013 : -0.013, frame);
+            playback.Push(sample, sample.captureNs + 18 * ms, 0.5, false);
+            const auto shown = playback.At(sample.captureNs + 53 * ms);
+            CHECK(Dist(shown.p[base + 3], rest.p[base + 3]) < 0.65 * Dist(sample.p[base + 3], rest.p[base + 3]));
+        }
+    }
+}
+
 void TestBoneRoll() {
     auto hand = HeldHand(0);
     hand.p[6][1] = hand.p[5][1] + 0.035f;
@@ -872,6 +915,7 @@ int main() {
     TestMercuryDisplay();
     TestMercuryStabilizer();
     TestUmePlayback();
+    TestUmeFingerMotion();
     TestBoneRoll();
     TestPinchDisplay();
     TestRobot();

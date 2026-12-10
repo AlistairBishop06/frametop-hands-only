@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <string_view>
 
 #define EXPORT __attribute__((visibility("default")))
 
@@ -54,6 +55,7 @@ extern "C" EXPORT void *fh_ume_open_v1(const UmeCamera *cameras, size_t count, c
         }
         engine->input.frames.reserve(count);
         const std::string choice = model;
+        const std::string_view performance = preset;
         auto &cfg = engine->config;
         engine->backend = choice == "mediapipe" ? "mediapipe" : "umetrack";
         cfg.set("umetrack_model", choice);
@@ -67,16 +69,24 @@ extern "C" EXPORT void *fh_ume_open_v1(const UmeCamera *cameras, size_t count, c
         const auto folder = std::filesystem::path(models);
         if (!std::filesystem::is_regular_file(folder / (std::string(prefix) + "scale" + suffix)))
             cfg.set("umetrack_hand_scale", "1");
-        if (std::string(preset) != "power") {
+        if (performance != "power") {
             cfg.set("umetrack_half_rate", "0");
             cfg.set("umetrack_low_hand_m", "0");
         }
         // Retain UmeFrame's real camera-frame tracking. FrameHands runs its own
         // interpolation, gesture thresholds and prediction from measured poses.
-        if (choice == "meta" || choice == "meta_int8") {
+        if (performance == "quality" && (choice == "meta" || choice == "meta_int8")) {
+            const auto have = [&](const char *file) {
+                std::error_code ec;
+                return std::filesystem::is_regular_file(folder / file, ec);
+            };
+            const bool finder_can_split = !have("det_v81_int8.onnx") ||
+                (have("det_v81_backbone.ncnn.param") && have("det_v81_backbone.ncnn.bin") && have("det_v81_head.onnx"));
+            if (finder_can_split && have("fwdpe_backbone.ncnn.param") && have("fwdpe_backbone.ncnn.bin") &&
+                have("fwdpe_1view_head.onnx") && have("fwdpe_2view_head.onnx"))
+                cfg.set("umetrack_backbone", "ncnn_fp16");
             const auto motion = folder / "emm_v1_q.onnx";
-            std::error_code ec;
-            if (std::string(preset) == "quality" && std::filesystem::is_regular_file(motion, ec)) {
+            if (have("emm_v1_q.onnx")) {
                 cfg.set("umetrack_emm", "1");
                 cfg.set("umetrack_emm_model", motion.string());
                 cfg.set("umetrack_emm_half_rate", "0");
