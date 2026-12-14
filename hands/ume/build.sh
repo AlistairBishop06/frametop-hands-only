@@ -66,5 +66,11 @@ cp "$ort/LICENSE" "$out/licenses/ONNXRuntime-LICENSE"
 cp "$ort/ThirdPartyNotices.txt" "$out/licenses/ONNXRuntime-ThirdPartyNotices.txt"
 cp "$src/third_party/mediapipe/"{README.md,LICENSE,palm_detection_lite.onnx,hand_landmark_lite.onnx} "$out/models/"
 cp "$src/third_party/mediapipe/"{palm_detection_lite,hand_landmark_lite}.ncnn.{param,bin} "$out/models/"
-LD_LIBRARY_PATH="$out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$native_build/fh-ume-test" "$out/models" 2>&1 | tee "$native_build/smoke.log"
+bundled=$here/umetrack
+(cd "$bundled" && sha256sum --check --strict SHA256SUMS)
+mkdir -p "$out/models/umetrack"
+cp "$bundled/"{umetrack_1view_int8.onnx,umetrack_2view_int8.onnx,umetrack_scale_int8.onnx,umetrack_hand_model.json,LICENSE,NOTICE.md,SHA256SUMS} \
+    "$out/models/umetrack/"
+LD_LIBRARY_PATH="$out${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "$native_build/fh-ume-test" "$out/models" "$out/models/umetrack" 2>&1 | tee "$native_build/smoke.log"
 grep -Fq 'palm detector and landmarks in ncnn' "$native_build/smoke.log"

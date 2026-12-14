@@ -66,9 +66,9 @@ class FrameHandsTest(unittest.TestCase):
         with patch.object(cli, "config", return_value={"TRACKING": "0"}):
             self.assertEqual(cli.selected(), ())
 
-    def test_fresh_install_defaults_to_quest_quality_with_tracking_off(self):
+    def test_fresh_install_defaults_to_automatic_quality_with_tracking_off(self):
         defaults = cli.read_config(ROOT / "config/default.conf")
-        self.assertEqual(defaults["HANDS_BACKEND"], "quest3")
+        self.assertEqual(defaults["HANDS_BACKEND"], "auto")
         self.assertEqual(defaults["PERFORMANCE"], "quality")
         with patch.object(cli, "config", return_value=defaults):
             self.assertEqual(cli.selected(), ())

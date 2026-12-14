@@ -25,6 +25,7 @@ mkdir -p "$tmp/hands/build" "$tmp/hands/camd" "$tmp/hands/models" "$tmp/renderer
 cp "$root/hands/build/fh-camd" "$root/hands/build/fh-hands" "$tmp/hands/build/"
 cp -a "$root/hands/build/mercury" "$tmp/hands/build/"
 cp -a "$root/hands/build/ume" "$tmp/hands/build/"
+(cd "$tmp/hands/build/ume/models/umetrack" && sha256sum --check --strict SHA256SUMS)
 mkdir -p "$tmp/hands/mercury"
 cp "$root/hands/mercury/fetch-models.py" "$tmp/hands/mercury/"
 cp "$root/hands/camd/LICENSE.FrameEyeCameraFeed" "$tmp/hands/camd/"
@@ -61,6 +62,9 @@ for required in install.sh framehands .framehands-source-commit .framehands-rele
     hands/build/ume/models/palm_detection_lite.onnx hands/build/ume/models/hand_landmark_lite.onnx hands/build/ume/models/LICENSE \
     hands/build/ume/models/palm_detection_lite.ncnn.param hands/build/ume/models/palm_detection_lite.ncnn.bin \
     hands/build/ume/models/hand_landmark_lite.ncnn.param hands/build/ume/models/hand_landmark_lite.ncnn.bin \
+    hands/build/ume/models/umetrack/umetrack_1view_int8.onnx hands/build/ume/models/umetrack/umetrack_2view_int8.onnx \
+    hands/build/ume/models/umetrack/umetrack_scale_int8.onnx hands/build/ume/models/umetrack/umetrack_hand_model.json \
+    hands/build/ume/models/umetrack/LICENSE hands/build/ume/models/umetrack/NOTICE.md hands/build/ume/models/umetrack/SHA256SUMS \
     renderer/build/framehands-view dashboard/build/framehands-dashboard dashboard/assets/InterVariable.ttf dashboard/assets/Inter-LICENSE.txt dashboard/assets/hand-model-previews.rgb \
     pointer/build/fh-input pointer/build/driver_fh_pointer.so pointer/actions/eye-gaze.json pointer/actions/bindings-frame-hmd.json \
     renderer/assets/hands/valve/left.rgba renderer/assets/hands/valve/right.rgba \

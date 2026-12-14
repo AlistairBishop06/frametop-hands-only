@@ -515,7 +515,7 @@ void PaintAdvanced() {
             continue;
         }
         if (option.key == "HANDS_BACKEND") {
-            TextAt(84, box.y0 + 48, "Quest 3 and UmeTrack use mono cameras and local models.", 20, muted);
+            TextAt(84, box.y0 + 48, "UmeTrack is included. Quest 3 uses local model files.", 20, muted);
             if (value == "auto") value = "Automatic";
             if (value == "quest3") value = "Quest 3";
             if (value == "umetrack") value = "UmeTrack";

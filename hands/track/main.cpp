@@ -478,7 +478,7 @@ int main(int argc, char **argv) {
     auto has_models = [](const std::string &dir) {
         return access((dir + "/hand.ncnn.param").c_str(), R_OK) == 0 && access((dir + "/palm.ncnn.param").c_str(), R_OK) == 0;
     };
-    if (backend.empty()) backend = "quest3";
+    if (backend.empty()) backend = "auto";
     const bool use_ume = backend == "auto" || backend == "quest3" || backend == "umetrack" || backend == "mediapipe";
     if (!use_ume && backend != "mercury" && backend != "legacy")
         return std::fprintf(stderr, "HANDS_BACKEND must be auto, quest3, umetrack, mediapipe, mercury or legacy\n"), 1;

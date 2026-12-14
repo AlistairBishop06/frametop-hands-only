@@ -3,3 +3,7 @@ install.sh text eol=lf
 uninstall.sh text eol=lf
 framehands text eol=lf
 hands/Makefile text eol=lf
+hands/ume/umetrack/*.onnx binary
+hands/ume/umetrack/*.json text eol=lf
+hands/ume/umetrack/LICENSE text eol=lf
+hands/ume/umetrack/SHA256SUMS text eol=lf

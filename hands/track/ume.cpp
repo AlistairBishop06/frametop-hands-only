@@ -51,7 +51,7 @@ bool UmeTracker::open(const std::filesystem::path &runtime, const std::filesyste
         }
     }
     if (choice == "auto" || choice == "umetrack") {
-        for (const auto &dir : {cache / "umetrack", upstream})
+        for (const auto &dir : {cache / "umetrack", upstream, runtime / "models/umetrack"})
             if (has_files(dir, {"umetrack_1view_int8.onnx", "umetrack_2view_int8.onnx"}) &&
                 (has_files(dir, {"umetrack_hand_model.json"}) || has_files(dir, {"hand_model.json"})))
                 candidates.push_back({"int8", "UmeTrack (UmeFrame, INT8)", dir});

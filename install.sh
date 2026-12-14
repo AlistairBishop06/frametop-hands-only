@@ -126,7 +126,7 @@ if [[ -f $source_dir/hands/mercury/fetch-models.py ]]; then
   cp -a "$source_dir/hands/build/mercury" "$stage/hands/build/"
   cp "$source_dir/hands/mercury/fetch-models.py" "$stage/hands/mercury/"
   if ! python3 "$stage/hands/mercury/fetch-models.py"; then
-    printf '%s\n' 'FrameHands will use legacy tracking. Rerun the installer to retry the Mercury model download.' >&2
+    printf '%s\n' 'Mercury tracking models unavailable. Rerun the installer to retry the Mercury model download.' >&2
   fi
 fi
 if [[ -d $source_dir/hands/build/ume ]]; then
