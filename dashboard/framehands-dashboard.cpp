@@ -6,6 +6,7 @@
 #include "../config/tracking_rate.h"
 #include "../config/interaction_mode.h"
 #include "../config/quick_menu.h"
+#include "../config/dashboard_touch.h"
 #include "advanced_options.h"
 #include "game_scene.h"
 #include <algorithm>
@@ -81,6 +82,8 @@ constexpr Box kDev{986, 1306, 1188, 1370};
 constexpr Box kUpdate{844, 1425, 1192, 1501};
 constexpr auto kUpdateCheckInterval = std::chrono::minutes(15);
 constexpr int kSliderLeft = 88, kSliderRight = 1192;
+std::optional<Box> touchButton;
+int touchPage = -1;
 std::vector<uint8_t> pixels(W * H * 4);
 std::string updateStatus = "CHECK FOR UPDATES";
 bool automaticUpdateStatus = false;
@@ -935,9 +938,56 @@ void PaintTutorial(const TutorialCard &card) {
     }
 }
 
+int TouchPage() {
+    return (int(tutorial) << 8) | (modelGalleryOpen ? 1 : advanced.open ? 16 + int(advanced.tab) :
+        calibration.open ? 2 : quickOptionsOpen ? 3 : gesturesOpen ? 4 : 0);
+}
+
 void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int smoothness, bool busy, bool failed) {
     PaintDashboard(enabled, visuals, mode, gamePause, smoothness, busy, failed);
     if (auto card = TutorialContent(enabled, busy, failed)) PaintTutorial(*card);
+    if (touchButton && touchPage == TouchPage()) {
+        const auto b = *touchButton;
+        for (int y = b.y0 + 3; y < b.y1 - 3; ++y) for (int x = b.x0 + 3; x < b.x1 - 3; ++x) {
+            const auto i = size_t((y * W + x) * 4);
+            for (int c = 0; c < 3; ++c) pixels[i + c] = uint8_t(pixels[i + c] * 0.85f);
+        }
+        RoundRect({b.x0 + 12, b.y1 - 6, b.x1 - 12, b.y1 - 3}, 2, {113,215,197});
+    }
+}
+
+std::optional<Box> TouchButtonAt(float x, float y, bool enabled, bool failed) {
+    if (auto card = TutorialContent(enabled, false, failed)) {
+        if (card->Primary().Contains(x, y)) return card->Primary();
+        if (card->Skip().Contains(x, y)) return card->Skip();
+        if (!card->focus || !card->focus->Contains(x, y)) return {};
+    }
+    if (kClose.Contains(x, y)) return kClose;
+    if (modelGalleryOpen) {
+        for (size_t i = 0; i < handModels.size(); ++i) if (HandModelBox(i).Contains(x, y)) return HandModelBox(i);
+        return {};
+    }
+    if (gesturesOpen) {
+        if (quickOptionsOpen) {
+            for (size_t i = 0; i < std::size(framehands::kQuickOptions); ++i)
+                if (QuickOptionBox(i).Contains(x, y)) return QuickOptionBox(i);
+        } else for (auto box : {kTwoFistMenu, kQuickMenuOptions}) if (box.Contains(x, y)) return box;
+        return {};
+    }
+    if (calibration.open) {
+        for (auto box : {kCalibrationStart, kCalibrationReset}) if (box.Contains(x, y)) return box;
+        return {};
+    }
+    if (advanced.open) {
+        for (auto box : {kAdvancedReset, kAdvancedCancel, kAdvancedSave}) if (box.Contains(x, y)) return box;
+        const auto rows = advanced.Rows();
+        for (size_t i = 0; i < rows.size(); ++i) if (AdvancedValueBox(i).Contains(x, y)) return AdvancedValueBox(i);
+        return {};
+    }
+    for (auto box : {kTracking, kVisuals, kGamePause, kAdvanced, kCalibration, kGestures, kHandModels, kStable, kDev, kUpdate})
+        if (box.Contains(x, y)) return box;
+    for (const auto &option : kInteractionOptions) if (option.box.Contains(x, y)) return option.box;
+    return {};
 }
 
 enum class TutorialClick { Pass, Ignore, Redraw };
@@ -1057,6 +1107,7 @@ int main(int argc, char **argv) {
                   << int(clickStabilization) << '\n';
     vr::HmdVector2_t mouseScale{}; mouseScale.v[0] = W; mouseScale.v[1] = H;
     vr::VROverlay()->SetOverlayMouseScale(mainOverlay, &mouseScale);
+    dashboard_touch::Receiver touchInput;
     // Match the panel's hand mark without an external image dependency.
     std::array<uint8_t, 64*64*4> thumbnail{};
     for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
@@ -1116,6 +1167,38 @@ int main(int argc, char **argv) {
     vr::VROverlay()->ShowDashboard("framehands.dashboard");
     bool running = true;
     bool wasActive = false;
+    bool directPressed = false;
+    float lastDirectX = 0, lastDirectY = 0;
+    auto lastDirectEvent = next;
+    auto releaseFeedback = next;
+    auto pollTouch = [&](vr::VREvent_t &event) {
+        dashboard_touch::Event contact{};
+        while (touchInput.Read(contact)) {
+            if (!vr::VROverlay()->IsActiveDashboardOverlay(mainOverlay) || mode != InteractionMode::Touch ||
+                hand_calibration::InputPaused(hand_calibration::Runtime() / "hand-calibration-request",
+                                              hand_calibration::Runtime() / "hand-calibration-status",
+                                              hand_calibration::Now())) continue;
+            if (contact.phase == dashboard_touch::Phase::Down && directPressed) continue;
+            if (contact.phase != dashboard_touch::Phase::Down && !directPressed) continue;
+            lastDirectEvent = std::chrono::steady_clock::now();
+            lastDirectX = contact.x * W;
+            lastDirectY = (1 - contact.y) * H;
+            directPressed = contact.phase != dashboard_touch::Phase::Up;
+            event = {};
+            event.eventType = contact.phase == dashboard_touch::Phase::Down ? vr::VREvent_MouseButtonDown :
+                contact.phase == dashboard_touch::Phase::Up ? vr::VREvent_MouseButtonUp : vr::VREvent_MouseMove;
+            event.data.mouse = {lastDirectX, lastDirectY, vr::VRMouseButton_Left, 0};
+            return true;
+        }
+        if (directPressed && std::chrono::steady_clock::now() - lastDirectEvent > std::chrono::milliseconds(280)) {
+            directPressed = false;
+            event = {};
+            event.eventType = vr::VREvent_MouseButtonUp;
+            event.data.mouse = {lastDirectX, lastDirectY, vr::VRMouseButton_Left, 0};
+            return true;
+        }
+        return false;
+    };
     auto keyboardEvent = [&](uint32_t type) {
         if (!advanced.editing.empty()) {
             if (type == vr::VREvent_KeyboardDone) {
@@ -1185,7 +1268,9 @@ int main(int argc, char **argv) {
     };
     while (running) {
         vr::VREvent_t event{};
-        while (running && vr::VROverlay()->PollNextOverlayEvent(mainOverlay, &event, sizeof event)) {
+        bool directEvent = false;
+        while (running && ((directEvent = pollTouch(event)) ||
+                           vr::VROverlay()->PollNextOverlayEvent(mainOverlay, &event, sizeof event))) {
             if (event.eventType == vr::VREvent_KeyboardDone ||
                 event.eventType == vr::VREvent_KeyboardClosed ||
                 event.eventType == vr::VREvent_KeyboardClosed_Global) {
@@ -1243,6 +1328,14 @@ int main(int argc, char **argv) {
             if (event.eventType == vr::VREvent_MouseButtonDown && !busy) {
                 const float x = event.data.mouse.x;
                 const float y = H - event.data.mouse.y; // GL mouse coordinates are bottom-left.
+                if (directEvent) {
+                    touchButton = TouchButtonAt(x, y, enabled, failed);
+                    touchPage = TouchPage();
+                    if (touchButton) {
+                        releaseFeedback = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+                        redraw();
+                    }
+                }
                 const auto tutorialClick = HandleTutorialClick(x, y, enabled, sliding, failed);
                 if (tutorialClick == TutorialClick::Redraw) redraw();
                 if (tutorialClick != TutorialClick::Pass) continue;
@@ -1526,6 +1619,10 @@ int main(int argc, char **argv) {
         }
         if (vr::VROverlay()->IsActiveDashboardOverlay(mainOverlay)) wasActive = true;
         if (!running) break;
+        if (touchButton && std::chrono::steady_clock::now() >= releaseFeedback) {
+            touchButton.reset();
+            redraw();
+        }
         const bool advancedChanged = advanced.Poll();
         if (replayAfterCancel && advanced.pending.empty()) {
             replayAfterCancel = false;

@@ -2,6 +2,7 @@
 """Read-only SteamOS interface checks after an update. Never starts SteamVR."""
 from pathlib import Path
 import platform
+import shutil
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,11 @@ print("Retest dashboard release checks, checksum verification, install failure r
 print("Retest that game-pause releases virtual pointer inputs, opts out of the hand role, and reports a disconnected pose without restarting SteamVR.")
 print("Retest PAUSE_IN_GAMES in SteamVR Home/Aurora, a local game, and a streamed VR game; inspect the scene app key and resume on exit.")
 print("Retest Direct Touch overlay discovery, GetTransformForOverlayCoordinates, and fingertip contact on the dashboard and floated panels after a SteamVR update.")
+print("Retest fast repeat taps, a brief loss of one camera view during a touch, and taps on an angled panel. Verify that the touch dot and click ripple agree and that a FrameHands dashboard slider can be dragged.")
+if shutil.which("pw-play"):
+    print("Retest the optional Direct Touch tap sound after SteamOS audio updates.")
+else:
+    print("Optional Direct Touch tap sound requires SteamOS's pw-play.")
 print("Retest Interaction Mode switching, pinch clicks from either hand, and physical-controller handoff.")
 print("Retest Gaze Assisted on the Steam Store and floating window controls. Check that vrcmd --overlays lists Steam's menu and floating footer, the dot stays small, and the click lands on the dot.")
 print("Retest that the gaze beam stays out of view away from panels, and that floating windows follow head movement during a pinch and stay in place on release.")

@@ -1,6 +1,7 @@
 #include "../helper/gaze_pointer.h"
 #include "../helper/gesture_rules.h"
 #include "../helper/quick_menu_input.h"
+#include "../helper/touch_contact.h"
 #include "../../config/quick_menu.h"
 
 #include <cassert>
@@ -437,15 +438,11 @@ static void CheckQuickMenu() {
     assert(!plane.Intersect({button - plane.normal, plane.normal}));
 
     QuickMenuClick click;
-    assert(click.Step(1, true, 0, -1, false) == -1);  // the pinch was already down
-    assert(click.Step(1, false, 0, -1, false) == -1);
-    assert(click.Step(1, true, 1, -1, false) == 0);   // activate the aim before the pinch
-    assert(click.Step(1, true, 1, -1, false) == -1);
-    assert(click.Step(2, true, 1, -1, false) == -1);  // newly acquired hand
-    assert(click.Step(2, false, 1, 1, false) == -1);  // tip already over the panel
-    assert(click.Step(2, false, 1, -1, true) == -1);
-    assert(click.Step(2, false, 1, 1, false) == 1);
-    assert(click.Step(2, false, 2, 2, false) == -1);  // lift before tapping again
+    assert(click.Step(1, true, 0) == -1);  // the pinch was already down
+    assert(click.Step(1, false, 0) == -1);
+    assert(click.Step(1, true, 1) == 0);   // activate the aim before the pinch
+    assert(click.Step(1, true, 1) == -1);
+    assert(click.Step(2, true, 1) == -1);  // newly acquired hand
     using namespace framehands;
     assert(QuickMenuAnchorSide("left") == 0);
     assert(QuickMenuAnchorSide("right") == 1);
@@ -453,6 +450,37 @@ static void CheckQuickMenu() {
     assert(SerializeQuickItems(ParseQuickItems(kDefaultQuickItems)) == kDefaultQuickItems);
     assert(SerializeQuickItems(ParseQuickItems("colour,obsolete,overlay")) == "overlay,colour");
     assert(SerializeQuickItems(ParseQuickItems("none")) == "none");
+}
+
+static void CheckDirectTouch() {
+    FingertipContact touch;
+    const int64_t base = 1'000'000'000;
+    const auto sample = [&](int ms, double gap, double u = 0.0, uint64_t panel = 1, uint32_t hand = 1) {
+        const auto now = base + ms * 1'000'000;
+        return touch.Step(hand, now, now, TouchPoint{panel, u, 0, gap, 0.2, 0.2});
+    };
+    const auto missing = [&](int ms) { return touch.Step(0, 0, base + ms * 1'000'000, {}); };
+    assert(!sample(0, 0.006).tap);  // acquiring a finger against the panel never presses
+    assert(sample(30, 0.060).hover);
+    const auto fast = sample(65, -0.055, 0.08);  // passes entirely through the tap zone between frames
+    assert(fast.down && fast.tap && fast.tap->u > 0.032 && fast.tap->u < 0.035);
+    assert(!sample(65, -0.055, 0.08).tap);
+    assert(missing(90).down);  // brief loss holds the original press
+    assert(sample(124, 0.001).down);
+    assert(sample(124, 0.001).hover->panel == 1);
+    assert(!sample(150, 0.045).down);
+    assert(sample(177, 0.006).tap);  // lifting rearms immediately
+    assert(!missing(310).down);
+    assert(!sample(320, 0.006).tap);
+    assert(!sample(350, 0.080, 0.12).tap);
+    assert(!missing(360).tap);
+    assert(!sample(380, 0.006, 0.12).tap);  // a recovered sample cannot complete an old crossing
+    assert(!sample(410, 0.055).tap);
+    assert(!sample(440, 0.006, 0, 2).tap);  // hopping to another panel does not click it
+    assert(!sample(470, 0.060, 0.24, 2).tap);
+    assert(!sample(500, 0.006, 0.24, 2).tap);  // outside the physical edge
+    assert(!sample(530, 0.060, 0, 2).tap);
+    assert(!sample(560, 0.006, 0, 2, 2).tap);  // a different hand cannot inherit the tap
 }
 
 int main() {
@@ -467,5 +495,6 @@ int main() {
     CheckGazeDrag(true);
     CheckTwoFistMenu();
     CheckQuickMenu();
+    CheckDirectTouch();
     std::cout << "Pointer aim, window grabs, gaze, and quick menu checks passed\n";
 }

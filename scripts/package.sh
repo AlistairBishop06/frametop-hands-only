@@ -39,6 +39,7 @@ cp "$root/dashboard/assets/InterVariable.ttf" "$root/dashboard/assets/Inter-LICE
 cp "$root/dashboard/assets/hand-model-previews.rgb" "$tmp/dashboard/assets/"
 cp -a "$root/renderer/assets/hands" "$tmp/renderer/assets/"
 cp "$root/pointer/build/fh-input" "$root/pointer/build/driver_fh_pointer.so" "$tmp/pointer/build/"
+cp "$root/pointer/build/touch.wav" "$tmp/pointer/build/"
 cp -a "$root/pointer/actions" "$tmp/pointer/"
 cp -a "$root/pointer/driver/fh_pointer/". "$tmp/pointer/driver/fh_pointer/"
 cp "$root/pointer/build/driver_fh_pointer.so" "$tmp/pointer/driver/fh_pointer/bin/linuxarm64/"
@@ -66,7 +67,7 @@ for required in install.sh framehands .framehands-source-commit .framehands-rele
     hands/build/ume/models/umetrack/umetrack_scale_int8.onnx hands/build/ume/models/umetrack/umetrack_hand_model.json \
     hands/build/ume/models/umetrack/LICENSE hands/build/ume/models/umetrack/NOTICE.md hands/build/ume/models/umetrack/SHA256SUMS \
     renderer/build/framehands-view dashboard/build/framehands-dashboard dashboard/assets/InterVariable.ttf dashboard/assets/Inter-LICENSE.txt dashboard/assets/hand-model-previews.rgb \
-    pointer/build/fh-input pointer/build/driver_fh_pointer.so pointer/actions/eye-gaze.json pointer/actions/bindings-frame-hmd.json \
+    pointer/build/fh-input pointer/build/driver_fh_pointer.so pointer/build/touch.wav pointer/actions/eye-gaze.json pointer/actions/bindings-frame-hmd.json \
     renderer/assets/hands/valve/left.rgba renderer/assets/hands/valve/right.rgba \
     renderer/assets/hands/sharpa/left.rgba renderer/assets/hands/sharpa/right.rgba \
     pointer/driver/fh_pointer/bin/linuxarm64/driver_fh_pointer.so \

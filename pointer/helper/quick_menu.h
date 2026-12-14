@@ -14,6 +14,8 @@ struct QuickMenuPointer {
     bool pinching = false;
     std::optional<AimRay> ray;
     std::optional<V> fingertip;
+    int64_t captureNs = 0;
+    bool touchSound = false;
 };
 
 struct QuickMenuFrame {

@@ -5,11 +5,13 @@ mkdir -p build/include
 cxx=${CXX:-g++}
 "$cxx" -std=c++17 -O2 -Wall -o build/grab-pose-test tests/grab_pose_test.cpp
 build/grab-pose-test
+python3 touch-sound.py build/touch.wav
 . ../scripts/openvr.sh
 "$cxx" -std=c++17 -O2 -fPIC -shared -fvisibility=hidden -fno-math-errno \
   -static-libstdc++ -static-libgcc -Wall -Wno-unused-parameter -Ibuild/include \
   -o build/driver_fh_pointer.so driver/driver_fh_pointer.cpp -lpthread
 read -r -a openvr_libs <<< "$OPENVR_LIBS"
 "$cxx" -std=c++17 -O2 -Wall -Ibuild/include -I../renderer \
-  -o build/fh-input helper/fh-input.cpp helper/quick_menu.cpp ../renderer/handcut.cpp "${openvr_libs[@]}" -lpthread
+  -o build/fh-input helper/fh-input.cpp helper/quick_menu.cpp helper/direct_touch.cpp helper/touch_feedback.cpp \
+  ../renderer/handcut.cpp "${openvr_libs[@]}" -lpthread
 strip --strip-unneeded build/driver_fh_pointer.so build/fh-input

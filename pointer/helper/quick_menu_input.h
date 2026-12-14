@@ -42,7 +42,7 @@ struct QuickMenuPlane {
 
 class QuickMenuClick {
 public:
-    int Step(uint32_t hand, bool down, int aimed, int touching, bool touchClear) {
+    int Step(uint32_t hand, bool down, int aimed) {
         if (!hand || hand != hand_) {
             *this = {};
             hand_ = hand;
@@ -52,15 +52,9 @@ public:
         if (!down) {
             pinchReady_ = true;
             lastAim_ = aimed;
-            if (touchClear) touchReady_ = true;
-            else if (touching >= 0 && touchReady_) {
-                selected = touching;
-                touchReady_ = pinchReady_ = false;
-                lastAim_ = -1;
-            }
         } else {
             if (pinchReady_) selected = lastAim_;
-            pinchReady_ = touchReady_ = false;
+            pinchReady_ = false;
         }
         return selected;
     }
@@ -68,7 +62,7 @@ public:
 private:
     uint32_t hand_ = 0;
     int lastAim_ = -1;
-    bool pinchReady_ = false, touchReady_ = false;
+    bool pinchReady_ = false;
 };
 
 }  // namespace pointer_pose

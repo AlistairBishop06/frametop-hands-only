@@ -1,4 +1,6 @@
 #include "quick_menu.h"
+#include "touch_contact.h"
+#include "touch_feedback.h"
 #include "../../config/interaction_mode.h"
 #include "../../config/quick_menu.h"
 
@@ -47,6 +49,10 @@ struct QuickMenu::Panel {
     vr::VROverlayHandle_t overlay = vr::k_ulOverlayHandleInvalid;
     unsigned items = 0;
     QuickMenuClick click;
+    FingertipContact touch;
+    TouchFeedback feedback{"framehands.quick-touch"};
+    std::optional<TouchPoint> ripple;
+    int64_t rippleAt = 0;
     std::optional<QuickControl> section;
     std::vector<Row> models, rows;
     std::vector<uint32_t> pixels;
@@ -150,6 +156,9 @@ struct QuickMenu::Panel {
         shown = false;
         hover = -1;
         click = {};
+        touch = {};
+        ripple.reset();
+        feedback.Hide();
         dirty = true;
     }
 
@@ -320,6 +329,7 @@ void QuickMenu::Close() {
 
 void QuickMenu::Destroy() {
     Close();
+    panel_->feedback.Destroy();
     if (panel_->overlay != vr::k_ulOverlayHandleInvalid)
         vr::VROverlay()->DestroyOverlay(panel_->overlay);
 }
@@ -376,11 +386,20 @@ QuickMenuFrame QuickMenu::Step(std::optional<V> palm, V viewer, const QuickMenuP
 
     const auto depth = pointer.ray ? plane->Intersect(*pointer.ray) : std::nullopt;
     const int aimed = depth ? p.Hit(plane->Project(pointer.ray->origin + pointer.ray->direction * *depth)) : -1;
-    const auto tip = pointer.fingertip ? plane->Project(*pointer.fingertip) : V{};
-    const bool overPanel = pointer.fingertip && QuickMenuPlane::Inside(tip);
-    const int touching = overPanel && tip.z >= -0.030 && tip.z <= 0.020 ? p.Hit(tip) : -1;
-    const bool touchClear = pointer.fingertip && (!overPanel || tip.z > 0.045);
-    const int hover = touching >= 0 ? touching : aimed;
+    std::optional<TouchPoint> point;
+    if (pointer.fingertip) {
+        const auto uv = plane->Project(*pointer.fingertip);
+        point = TouchPoint{1, (uv.x - 0.5) * plane->width, (0.5 - uv.y) * plane->height,
+                           uv.z, plane->width * 0.5, plane->height * 0.5};
+    }
+    const auto contact = p.touch.Step(pointer.hand, pointer.captureNs, now, point);
+    const auto uv = [&](TouchPoint tip) { return V{0.5 + tip.u / plane->width, 0.5 - tip.v / plane->height, tip.gap}; };
+    const auto marker = [&](std::optional<TouchPoint> tip) -> std::optional<ContactMarker> {
+        if (!tip || !tip->Inside()) return std::nullopt;
+        return ContactMarker{plane->center + plane->right * tip->u + plane->up * tip->v, plane->normal};
+    };
+    const int touching = contact.hover ? p.Hit(uv(*contact.hover)) : -1;
+    const int hover = contact.hover ? touching : aimed;
     p.dirty = p.dirty || p.hover != hover;
     p.hover = hover;
     if (p.dirty && !p.Draw()) {
@@ -392,8 +411,20 @@ QuickMenuFrame QuickMenu::Step(std::optional<V> palm, V viewer, const QuickMenuP
         if (!p.shown) Close();
         return {};
     }
-    const int hit = p.click.Step(pointer.hand, pointer.pinching, aimed, touching, touchClear);
-    return {depth, p.Activate(hit)};
+    const double range = Length(plane->center - viewer);
+    p.feedback.Play(false);
+    p.feedback.Hover(marker(contact.hover), contact.hover ? contact.hover->gap : 0, contact.down, range);
+    p.feedback.Ripple(0, marker(p.ripple), now - p.rippleAt, range);
+    int hit = p.click.Step(pointer.hand, pointer.pinching, aimed);
+    if (contact.tap && !p.child) {
+        hit = p.Hit(uv(*contact.tap));
+        if (hit >= 0) {
+            p.ripple = contact.tap;
+            p.rippleAt = now;
+            p.feedback.Play(pointer.touchSound);
+        }
+    }
+    return {contact.hover ? std::nullopt : depth, p.Activate(hit)};
 }
 
 }  // namespace pointer_pose
