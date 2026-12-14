@@ -16,7 +16,8 @@ inline constexpr uint64_t kUmeSkewNs = 4'000'000;
 
 template<size_t Views, size_t Slots>
 std::array<Stamp, Views> latest_ume_set(const std::array<std::array<Stamp, Slots>, Views> &cameras,
-                                        uint64_t earliest) {
+                                        uint64_t earliest, bool require_sides = false) {
+    static_assert(Views >= 2);
     std::array<Stamp, Views> best{};
     uint64_t newest = 0;
     size_t coverage = 0;
@@ -35,6 +36,7 @@ std::array<Stamp, Views> latest_ume_set(const std::array<std::array<Stamp, Slots
                     break;
                 }
             }
+            if (require_sides && (!set[0].frame || !set[1].frame)) continue;
             if (!coverage || seed.capture > newest + kUmeSkewNs || count > coverage ||
                 (count == coverage && seed.capture > newest)) {
                 best = set;
@@ -45,6 +47,32 @@ std::array<Stamp, Views> latest_ume_set(const std::array<std::array<Stamp, Slots
     }
     return best;
 }
+
+class UmeViewSchedule {
+public:
+    // Slots zero and one are the side cameras. A newer, out-of-step upper set
+    // can otherwise take every tracking interval before the sides are read.
+    template<size_t Views, size_t Slots>
+    std::array<Stamp, Views> select(const std::array<std::array<Stamp, Slots>, Views> &cameras,
+                                    uint64_t earliest, uint64_t after_last, uint64_t now, bool have_sides) {
+        if (have_sides) {
+            if (!last_sides_) last_sides_ = now;
+            const bool expect_sides = now - last_sides_ < 80'000'000;
+            // When returning from the uppers, allow one shorter interval so
+            // their phase offset cannot keep the side pair below the cutoff.
+            const auto sides = latest_ume_set(cameras, expect_sides ? earliest : after_last, true);
+            if (sides[0].frame) {
+                last_sides_ = std::max(sides[0].dequeue, sides[1].dequeue);
+                return sides;
+            }
+            if (expect_sides) return {};
+        }
+        return latest_ume_set(cameras, earliest);
+    }
+
+private:
+    uint64_t last_sides_ = 0;
+};
 
 inline uint64_t capture_time(uint64_t raw_capture, uint64_t dequeued, int64_t raw_offset) {
     const int64_t mapped = int64_t(raw_capture) - raw_offset;

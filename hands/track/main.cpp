@@ -661,6 +661,7 @@ int main(int argc, char **argv) {
     if (publish) handCalibration.emplace(tracker.skeleton());
     uint64_t next_acquisition_ns = 0;
     int acquisition_sets = 0;
+    fh_frames::UmeViewSchedule ume_schedule;
     fh_frames::PairPreference pair_preference;
     bool sides_changed = false;
     std::map<std::string, std::vector<uint8_t>> pixels;
@@ -773,6 +774,7 @@ int main(int argc, char **argv) {
     double mono_delay_ns = -1;
     const auto reset_capture = [&] {
         next_ns = next_acquisition_ns = last_capture_ns = 0;
+        ume_schedule = {};
         pair_preference = {};
         prev_t0 = prev_t1 = 0;
         mono_delay_ns = -1;
@@ -1155,17 +1157,15 @@ int main(int argc, char **argv) {
         uint64_t tmin = UINT64_MAX, dq = 0;
 
         if (ume && !rec && !g_record) {
-            // UmeFrame can track from a subset of the rig. Don't keep an
-            // entire exposure waiting for a missing or out-of-step view.
-            std::array<std::array<fh_frames::Stamp, FH_RING_SLOTS>, 4> cameras{};
-            std::array<const std::string *, 4> names{};
+            std::array<std::array<fh_frames::Stamp, FH_RING_SLOTS>, kUmeCameras.size()> cameras{};
             size_t count = 0;
             uint64_t newest_capture = 0;
-            for (const auto &[name, cam] : index) {
-                if (count == cameras.size()) break;
-                names[count] = &name;
-                auto &recent = cameras[count++];
-                recent = recent_frames(cam, last[name]);
+            for (size_t i = 0; i < kUmeCameras.size(); ++i) {
+                const auto camera = index.find(kUmeCameras[i]);
+                if (camera == index.end()) continue;
+                ++count;
+                auto &recent = cameras[i];
+                recent = recent_frames(camera->second, last[camera->first]);
                 const auto &latest = recent[0];
                 if (latest.frame && latest.dequeue <= now0 && now0 - latest.dequeue < 150'000'000 &&
                     latest.capture > newest_capture) newest_capture = latest.capture;
@@ -1176,7 +1176,8 @@ int main(int argc, char **argv) {
             // Allow the mono cameras' natural cadence at the nominal 30 Hz
             // setting. Reject another cohort from the same camera period.
             const uint64_t earliest = std::max(next_ns, last_capture_ns ? last_capture_ns + 22'000'000 : 0);
-            const auto frames = fh_frames::latest_ume_set(cameras, earliest);
+            const uint64_t after_last = std::max(next_ns, last_capture_ns ? last_capture_ns + 1 : 0);
+            const auto frames = ume_schedule.select(cameras, earliest, after_last, now0, have_sides);
             size_t views = 0;
             uint64_t first_dq = now0, tmax = 0;
             for (const auto &stamp : frames) {
@@ -1192,9 +1193,9 @@ int main(int argc, char **argv) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 continue;
             }
-            for (size_t i = 0; i < count; ++i) {
+            for (size_t i = 0; i < kUmeCameras.size(); ++i) {
                 if (!frames[i].frame) continue;
-                const auto &name = *names[i];
+                const std::string name = kUmeCameras[i];
                 const int cam = index.at(name);
                 fh_ring_slot_t meta;
                 if (!ring.read(cam, frames[i].frame, pixels[name], &meta)) continue;

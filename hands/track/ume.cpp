@@ -21,7 +21,7 @@ UmeTracker::~UmeTracker() {
 bool UmeTracker::open(const std::filesystem::path &runtime, const std::filesystem::path &home,
                       const std::string &choice, const std::string &preset, int threads,
                       const std::map<std::string, Camera> &cameras, std::string &error) {
-    for (const char *name : {"slam_left", "slam_right", "upper_left", "upper_right"})
+    for (const char *name : kUmeCameras)
         if (const auto it = cameras.find(name); it != cameras.end()) cameras_.push_back(it->second);
     if (cameras_.empty()) {
         error = "UmeFrame needs a calibrated mono camera";

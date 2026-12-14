@@ -8,6 +8,8 @@
 #include <array>
 #include <filesystem>
 
+inline constexpr std::array<const char *, 4> kUmeCameras{"slam_left", "slam_right", "upper_left", "upper_right"};
+
 class UmeTracker {
 public:
     UmeTracker(const Nets &nets, Pool &pool) : nets_(nets), pool_(pool) {}
