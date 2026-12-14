@@ -6,7 +6,7 @@
 
 ## Use Quest 3 or UmeTrack models
 
-Choose **Advanced Options → Tracking → Tracking backend**. **Automatic** tries local Quest 3 weights, then local UmeTrack weights, then Mercury and Legacy. Choose **Quest 3** or **UmeTrack** to select that model explicitly or **MediaPipe** to try UmeFrame's bundled MediaPipe backend. Existing installs retain their saved backend selection. Set **Tracking cameras** to **Mono** for UmeFrame. It processes up to four synchronized mono cameras, with capture-time headset poses from FrameHands' SteamVR input helper when available. A colour-only camera configuration uses Mercury.
+Choose **Advanced Options → Tracking → Tracking backend**. New installs start with **Quest 3** and the **Quality** preset. Quest 3 uses local weights and falls back to Mercury, then Legacy, when those weights are unavailable. **Automatic** tries local Quest 3 weights, then local UmeTrack weights, then Mercury and Legacy. Choose **UmeTrack** to select that model explicitly or **MediaPipe** to try UmeFrame's bundled MediaPipe backend. Existing installs retain their saved settings. Set **Tracking cameras** to **Mono** for UmeFrame. It processes up to four synchronized mono cameras, with capture-time headset poses from FrameHands' SteamVR input helper when available. A colour-only camera configuration uses Mercury.
 
 FrameHands can read existing UmeFrame models from `~/.local/share/frame-hand-tracking/models/umetrack` without running UmeFrame alongside it. You can also put prepared model files in the corresponding FrameHands cache folder.
 

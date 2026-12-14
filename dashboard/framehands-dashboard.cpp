@@ -57,6 +57,7 @@ constexpr Box kGazeEyes{768, 670, 1192, 724};
 constexpr Box kTwoFistMenu{56, 190, 1224, 355};
 constexpr Box kCalibrationStart{88, 820, 550, 900};
 constexpr Box kCalibrationReset{624, 820, 1192, 900};
+constexpr Box kCalibrationCard{56, 184, 1224, 934};
 constexpr Box kVisuals{56, 460, 1224, 566};
 constexpr Box kGamePause{56, 672, 1224, 778};
 struct InteractionOption {
@@ -445,6 +446,20 @@ GazeSource gazeSource = GazeSource::Eyes;
 AdvancedOptions advanced;
 std::optional<int> advancedRate;
 
+enum class TutorialStep { Off, Welcome, Tracking, Calibration, Options, Smoothness, Colour, Models, Done };
+TutorialStep tutorial = TutorialStep::Off;
+
+std::filesystem::path TutorialMarker() {
+    const auto configDir = hand_calibration::Profile().parent_path();
+    return configDir.empty() ? configDir : configDir / "tutorial-complete";
+}
+
+void FinishTutorial() {
+    if (!hand_calibration::Write(TutorialMarker(), "1\n"))
+        std::cerr << "framehands-dashboard: could not save tutorial completion\n";
+    tutorial = TutorialStep::Off;
+}
+
 Box AdvancedTabBox(size_t tab) {
     const int x = 56 + int(tab) * 235;
     return {x, 171, x + 228, 233};
@@ -453,6 +468,12 @@ Box AdvancedTabBox(size_t tab) {
 Box AdvancedValueBox(size_t row) {
     const int y = 253 + int(row) * 110;
     return {677, y + 22, 1192, y + 82};
+}
+
+std::optional<Box> ReplayTutorialBox(size_t rows) {
+    if (advanced.tab < advanced.tabs.size() && advanced.tabs[advanced.tab] == "Other")
+        return AdvancedValueBox(rows);
+    return std::nullopt;
 }
 
 constexpr int kRateStart = 703, kRateEnd = 1037;
@@ -502,6 +523,8 @@ void PaintAdvanced() {
             if (value == "mercury") value = "Mercury";
             if (value == "legacy") value = "Legacy";
         }
+        if (option.key == "PERFORMANCE" && !value.empty())
+            value[0] = char(std::toupper(static_cast<unsigned char>(value[0])));
         if (value.empty()) value = "Default";
         if (choices.size() == 2 && (value == "0" || value == "1")) value = value == "1" ? "On" : "Off";
         if (value.size() > 30) value = value.substr(0, 27) + "...";
@@ -515,6 +538,13 @@ void PaintAdvanced() {
             TextAt(box.x1 - 42, box.y0 + 13, ">", 26, ink);
             TextAt(box.x0 + 87, box.y0 + 14, value, 26, teal);
         }
+    }
+    if (const auto box = ReplayTutorialBox(rows.size())) {
+        RoundRect({56, box->y0 - 19, 1224, box->y1 + 21}, 18, {26,34,39});
+        TextAt(84, box->y0, "Replay tutorial", 27, ink);
+        TextAt(84, box->y0 + 40, "Save any changes you want to keep before replaying.", 21, muted);
+        RoundRect(*box, 14, button);
+        TextAt(box->x0 + 22, box->y0 + 13, "Replay", 26, teal);
     }
     const std::string status = !advanced.pending.empty() ? "Applying settings..." :
         advanced.HasQueuedPreview() ? "Preview queued..." :
@@ -540,13 +570,13 @@ void PaintGestures() {
     Toggle(1048, 213, twoFistMenu);
 }
 
-void PaintCalibration(bool tracking) {
+void PaintCalibration(bool tracking, bool paused) {
     const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
     TextAt(56, 49, "Calibrate hands", 46, ink);
     TextAt(56, 113, "Measure each hand from two angles.", 24, muted);
     RoundRect(kClose, 20, {39,49,55});
     TextAt(1172, 65, "x", 48, ink);
-    RoundRect({56, 184, 1224, 934}, 24, {26,34,39});
+    RoundRect(kCalibrationCard, 24, {26,34,39});
 
     const auto &stage = calibration.state;
     const bool measuring = hand_calibration::Measuring(stage);
@@ -612,8 +642,9 @@ void PaintCalibration(bool tracking) {
         second.clear();
         third.clear();
     }
-    if (!tracking && !calibration.token) {
-        first = "Turn on hand tracking before starting.";
+    if ((!tracking || paused) && !calibration.token) {
+        first = paused ? "Calibration is unavailable while tracking is paused for a game." :
+                         "Turn on hand tracking before starting.";
         second.clear();
         third.clear();
     }
@@ -628,22 +659,24 @@ void PaintCalibration(bool tracking) {
         if (fill > 0) RoundRect({88, 643, 88 + fill, 665}, 10, teal);
         TextAt(1080, 631, std::to_string(calibration.progress) + "%", 30, teal);
     }
-    RoundRect(kCalibrationStart, 16, tracking || calibration.token ? RGB{44,73,69} : RGB{39,49,55});
-    TextAt(120, 843, calibration.token ? "Cancel" : "Start calibration", 29, ink);
+    if (!complete || tutorial == TutorialStep::Off) {
+        RoundRect(kCalibrationStart, 16, (tracking && !paused) || calibration.token ? RGB{44,73,69} : RGB{39,49,55});
+        TextAt(120, 843, calibration.token ? "Cancel" : "Start calibration", 29, ink);
+    }
     if (calibration.token && stage != "waiting")
         TextAt(88, 741, "Hand input is paused. Use a controller for Continue or Cancel.", 25, muted);
-    else if (tracking && stage == "ready")
+    else if (tracking && !paused && stage == "ready")
         TextAt(88, 741, "Keep a controller nearby for Continue and Cancel.", 25, muted);
     if (switching) {
         RoundRect(kCalibrationReset, 16, {44,73,69});
         TextAt(655, 843, stage == "switch" ? "Continue with right hand" : "Getting ready...", 28, teal);
-    } else if (!calibration.token && calibration.HasProfile()) {
+    } else if (tutorial == TutorialStep::Off && !calibration.token && calibration.HasProfile()) {
         RoundRect(kCalibrationReset, 16, {39,49,55});
         TextAt(655, 843, "Restore automatic calibration", 28, ink);
     }
 }
 
-void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int smoothness, bool busy, bool failed) {
+void PaintDashboard(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int smoothness, bool busy, bool failed) {
     const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
     Rect(0, 0, W, H, {17,21,23});
     if (modelGalleryOpen) {
@@ -655,7 +688,7 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
         return;
     }
     if (calibration.open) {
-        PaintCalibration(enabled && !GamePaused());
+        PaintCalibration(enabled, GamePaused());
         return;
     }
     if (gesturesOpen) {
@@ -774,6 +807,141 @@ void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int
         TextAt(791, 682, "Eye tracking", 25, ink);
     }
 }
+struct TutorialCard {
+    int y;
+    std::optional<Box> focus;
+    const char *title, *first, *second;
+    const char *action = "Continue";
+
+    Box Primary() const { return {794, y + 209, 1132, y + 273}; }
+    Box Skip() const { return {148, y + 209, 396, y + 273}; }
+};
+
+std::optional<TutorialCard> TutorialContent(bool enabled, bool busy, bool failed) {
+    switch (tutorial) {
+        case TutorialStep::Off: return std::nullopt;
+        case TutorialStep::Welcome:
+            return TutorialCard{616, {}, "Welcome to FrameHands",
+                "Set up your hands and get to know the dashboard.",
+                "Use a Steam Frame controller for setup and calibration."};
+        case TutorialStep::Tracking:
+            return TutorialCard{434, kTracking, "Turn on hand tracking",
+                failed ? "Tracking could not start. Select the toggle to try again." :
+                busy ? "Starting hand tracking..." : enabled ? "Hand tracking is already on." :
+                "Select the highlighted toggle to start tracking.",
+                "Once tracking starts, you can aim and pinch to select.",
+                enabled && !busy && !failed ? "Continue" : nullptr};
+        case TutorialStep::Calibration:
+            if (!calibration.open)
+                return TutorialCard{507, kCalibration, "Calibrate your hands",
+                    "Open Calibrate hands to measure the shape of each hand.",
+                    "Keep a controller nearby. Hand input pauses during capture.", "Skip calibration"};
+            return TutorialCard{986, kCalibrationCard, "Calibrate your hands",
+                calibration.state == "saved" ? "Both hands are calibrated and your fit is saved." :
+                "Follow the instructions above for your left hand, then your right.",
+                calibration.state == "saved" ? "Return to the dashboard to try the controls." :
+                "Use a controller to continue when prompted, or to cancel.",
+                calibration.state == "saved" ? "Back to dashboard" : "Skip calibration"};
+        case TutorialStep::Options:
+            return TutorialCard{837, Box{56, 460, 1224, 778}, "Choose how to interact",
+                "Aim & Pinch points with your hand. Direct Touch taps supported panels.",
+                "In Gaze Assisted, look at what you want to select and pinch."};
+        case TutorialStep::Smoothness:
+            return TutorialCard{492, Box{56, 862, 1224, 1035}, "Adjust smoothness",
+                "Drag the slider right for steadier hand visuals and pointing.",
+                "Drag it left for a quicker response to movement."};
+        case TutorialStep::Colour:
+            return TutorialCard{728, kColour, "Pick a hand colour",
+                "Select any swatch to change the colour of your hand overlay.",
+                "Hand Visuals controls whether the overlay is visible."};
+        case TutorialStep::Models:
+            if (modelGalleryOpen) return std::nullopt;
+            return TutorialCard{690, handModels.empty() ? std::nullopt : std::optional<Box>(kHandModels),
+                "Choose a hand model",
+                handModels.empty() ? "The model gallery is unavailable." :
+                "Open Hand models to preview the styles. Select one to apply it.",
+                "You can change the model and colour whenever you like."};
+        case TutorialStep::Done:
+            return TutorialCard{623, {}, "You're ready",
+                "Explore Gestures for shortcuts and Advanced Options for finer control.",
+                "To see this guide again, open Advanced Options and select Other.", "Done"};
+    }
+    return std::nullopt;
+}
+
+void PaintTutorial(const TutorialCard &card) {
+    const RGB ink{241,245,245}, teal{113,215,197}, muted{192,210,213};
+    if (tutorial != TutorialStep::Done) {
+        auto dim = [](int x0, int y0, int x1, int y1) {
+            for (int y = y0; y < y1; ++y) {
+                auto pixel = pixels.begin() + (y * W + x0) * 4;
+                for (int x = x0; x < x1; ++x, pixel += 4)
+                    for (int c = 0; c < 3; ++c) pixel[c] = uint8_t(pixel[c] * 3 / 10);
+            }
+        };
+        if (card.focus) {
+            const auto &b = *card.focus;
+            dim(0, 0, W, b.y0);
+            dim(0, b.y0, b.x0, b.y1);
+            dim(b.x1, b.y0, W, b.y1);
+            dim(0, b.y1, W, H);
+            Rect(b.x0 - 3, b.y0 - 3, b.x1 + 3, b.y0, teal);
+            Rect(b.x0 - 3, b.y1, b.x1 + 3, b.y1 + 3, teal);
+            Rect(b.x0 - 3, b.y0, b.x0, b.y1, teal);
+            Rect(b.x1, b.y0, b.x1 + 3, b.y1, teal);
+        } else dim(0, 0, W, H);
+    }
+    const int y = card.y;
+    RoundRect({108, y, 1172, y + 310}, 24, {82,120,111});
+    RoundRect({111, y + 3, 1169, y + 307}, 21, {22,34,38});
+    const std::string label = tutorial == TutorialStep::Welcome || tutorial == TutorialStep::Done ? "GETTING STARTED" :
+        "STEP " + std::to_string(int(tutorial) - int(TutorialStep::Tracking) + 1) + " OF 6";
+    TextAt(148, y + 25, label, 21, teal);
+    TextAt(148, y + 61, card.title, 41, ink);
+    TextAt(148, y + 122, card.first, 26, muted);
+    TextAt(148, y + 163, card.second, 26, muted);
+    if (tutorial != TutorialStep::Done) {
+        RoundRect(card.Skip(), 14, {39,49,55});
+        TextAt(170, y + 226, "Skip tutorial", 24, muted);
+    }
+    if (card.action) {
+        const bool skippingCalibration = tutorial == TutorialStep::Calibration &&
+                                         (!calibration.open || calibration.state != "saved");
+        RoundRect(card.Primary(), 14, skippingCalibration ? RGB{39,49,55} : RGB{44,73,69});
+        TextAt(818, y + 225, card.action, 26, ink);
+    }
+}
+
+void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int smoothness, bool busy, bool failed) {
+    PaintDashboard(enabled, visuals, mode, gamePause, smoothness, busy, failed);
+    if (auto card = TutorialContent(enabled, busy, failed)) PaintTutorial(*card);
+}
+
+enum class TutorialClick { Pass, Ignore, Redraw };
+
+TutorialClick HandleTutorialClick(float x, float y, bool enabled, bool sliding, bool &failed) {
+    const auto card = TutorialContent(enabled, false, failed);
+    if (!card) return TutorialClick::Pass;
+    if (sliding) return TutorialClick::Ignore;
+
+    const bool skip = tutorial != TutorialStep::Done && card->Skip().Contains(x, y);
+    if (skip || (card->action && card->Primary().Contains(x, y))) {
+        calibration.End();
+        calibration.open = false;
+        gazeDropdown = false;
+        failed = false;
+        if (skip || tutorial == TutorialStep::Done) FinishTutorial();
+        else tutorial = static_cast<TutorialStep>(int(tutorial) + 1);
+        return TutorialClick::Redraw;
+    }
+
+    if (!card->focus || !card->focus->Contains(x, y)) return TutorialClick::Ignore;
+    if (tutorial == TutorialStep::Tracking && enabled && !failed) return TutorialClick::Ignore;
+    if (tutorial == TutorialStep::Calibration && calibration.open && calibration.state == "saved")
+        return TutorialClick::Ignore;
+    return TutorialClick::Pass;
+}
+
 int SmoothnessAt(float x) {
     return std::clamp(int(std::lround((x - kSliderLeft) * 100.0f / (kSliderRight-kSliderLeft))), 0, 100);
 }
@@ -895,6 +1063,9 @@ int main(int argc, char **argv) {
     handModel = HandModel();
     updateChannel = UpdateChannel();
     bool sliding = false, updateChild = false, modelChild = false, awaitingPassword = false;
+    bool replayAfterCancel = false;
+    std::error_code markerError;
+    if (!std::filesystem::exists(TutorialMarker(), markerError)) tutorial = TutorialStep::Welcome;
     std::string updateVersion;
     pid_t child = -1;
     pid_t updateCheck = -1;
@@ -1047,6 +1218,9 @@ int main(int argc, char **argv) {
             if (event.eventType == vr::VREvent_MouseButtonDown && !busy) {
                 const float x = event.data.mouse.x;
                 const float y = H - event.data.mouse.y; // GL mouse coordinates are bottom-left.
+                const auto tutorialClick = HandleTutorialClick(x, y, enabled, sliding, failed);
+                if (tutorialClick == TutorialClick::Redraw) redraw();
+                if (tutorialClick != TutorialClick::Pass) continue;
                 if (modelGalleryOpen) {
                     if (kClose.Contains(x, y)) modelGalleryOpen = false;
                     else for (size_t i = 0; i < handModels.size(); ++i) {
@@ -1069,13 +1243,17 @@ int main(int argc, char **argv) {
                 }
                 if (advanced.open) {
                     if (advancedRate || !advanced.pending.empty() || !advanced.editing.empty()) continue;
-                    if (kClose.Contains(x, y) || kAdvancedCancel.Contains(x, y)) advanced.Cancel();
+                    const auto rows = advanced.Rows();
+                    const auto replay = ReplayTutorialBox(rows.size());
+                    if (replay && replay->Contains(x, y)) {
+                        replayAfterCancel = true;
+                        advanced.Cancel();
+                    } else if (kClose.Contains(x, y) || kAdvancedCancel.Contains(x, y)) advanced.Cancel();
                     else if (kAdvancedReset.Contains(x, y)) advanced.Reset();
                     else if (kAdvancedSave.Contains(x, y)) advanced.Save();
                     else {
                         for (size_t i = 0; i < advanced.tabs.size(); ++i)
                             if (AdvancedTabBox(i).Contains(x, y)) advanced.tab = i;
-                        const auto rows = advanced.Rows();
                         for (size_t i = 0; i < rows.size() && advanced.Connected(); ++i) {
                             const Box box = AdvancedValueBox(i);
                             if (!box.Contains(x, y)) continue;
@@ -1131,7 +1309,8 @@ int main(int argc, char **argv) {
                         else if (enabled && !GamePaused()) calibration.Start("capture");
                     } else if (kCalibrationReset.Contains(x, y) && enabled && !GamePaused()) {
                         if (calibration.token && calibration.state == "switch") calibration.ContinueRight();
-                        else if (!calibration.token && calibration.HasProfile()) calibration.Start("reset");
+                        else if (tutorial == TutorialStep::Off && !calibration.token && calibration.HasProfile())
+                            calibration.Start("reset");
                     }
                     Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
                     vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
@@ -1283,7 +1462,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (!kTracking.Contains(x, y)) continue;
-                const bool toEnable = !enabled;
+                const bool toEnable = tutorial == TutorialStep::Tracking || !enabled;
                 child = fork();
                 if (child == 0) {
                     const std::string cli = Cli().string();
@@ -1305,7 +1484,17 @@ int main(int argc, char **argv) {
         }
         if (vr::VROverlay()->IsActiveDashboardOverlay(mainOverlay)) wasActive = true;
         if (!running) break;
-        if (advanced.Poll()) redraw();
+        const bool advancedChanged = advanced.Poll();
+        if (replayAfterCancel && advanced.pending.empty()) {
+            replayAfterCancel = false;
+            if (!advanced.open) {
+                tutorial = TutorialStep::Welcome;
+                enabled = Enabled();
+                failed = false;
+                redraw();
+            }
+        }
+        if (advancedChanged) redraw();
         if (child > 0) {
             int status = 0;
             const pid_t done = waitpid(child, &status, WNOHANG);
@@ -1322,6 +1511,8 @@ int main(int argc, char **argv) {
                     modelChild = false;
                 }
                 enabled = Enabled();
+                if (tutorial == TutorialStep::Tracking && enabled && !failed)
+                    tutorial = TutorialStep::Calibration;
                 visuals = VisualsEnabled();
                 mode = ReadInteractionMode();
                 gazeSource = ReadGazeSource();

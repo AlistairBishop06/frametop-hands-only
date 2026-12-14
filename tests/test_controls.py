@@ -124,7 +124,7 @@ class ControlTests(unittest.TestCase):
              patch.object(cli, "wait_for_preview_reload") as wait, patch.object(cli.signal, "signal"), \
              patch.object(cli.sys, "stdout", new_callable=io.StringIO):
             def commands():
-                yield "preview\tHANDS_PINCH_BEGIN\t0.031\tPERFORMANCE\tquality\tHANDS_VIEW_STYLE\tsolid\n"
+                yield "preview\tHANDS_PINCH_BEGIN\t0.031\tPERFORMANCE\tbalanced\tHANDS_VIEW_STYLE\tsolid\n"
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.031")
                 self.assertFalse(cli.CONFIG.exists())
                 yield "save\n"
@@ -134,7 +134,7 @@ class ControlTests(unittest.TestCase):
             wait.assert_called_once()
             restarts = [call.args for call in ctl.call_args_list if call.args[0] == "try-restart"]
             self.assertEqual(restarts, [("try-restart", cli.UNITS[1])])
-            self.assertEqual(cli.read_config(cli.CONFIG)["PERFORMANCE"], "quality")
+            self.assertEqual(cli.read_config(cli.CONFIG)["PERFORMANCE"], "balanced")
 
     def test_preview_reload_leaves_time_between_sessions(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(cli, "RUN", Path(temp)), \

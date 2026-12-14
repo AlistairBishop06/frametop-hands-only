@@ -8,8 +8,8 @@ Pointer	HANDS_PINCH_DRAG_OPEN	Drag release distance (m)	0.065	.03:.12	-
 Pointer	HANDS_PINCH_DRAG_OPEN_S	Drag release delay (s)	0.2	0:1	-
 Pointer	HANDS_GRIP_TAKEOVER_S	Grip takeover window (s)	0.1	0:1	-
 Pointer	HANDS_TOUCH_OVERLAY_KEYS	Extra Direct Touch overlay keys		text	-
-Tracking	PERFORMANCE	Performance preset	balanced	balanced|quality|power	track
-Tracking	HANDS_BACKEND	Tracking backend	auto	auto|quest3|umetrack|mediapipe|mercury|legacy	track
+Tracking	PERFORMANCE	Performance preset	quality	balanced|quality|power	track
+Tracking	HANDS_BACKEND	Tracking backend	quest3	auto|quest3|umetrack|mediapipe|mercury|legacy	track
 Tracking	HANDS_TRACKING_HZ	Tracking rate limit	30	15:60	-
 Tracking	HANDS_MODEL	Legacy tracking model	latest	model	track
 Tracking	HANDS_MODELS	Legacy custom model directory		directory	track
@@ -30,10 +30,10 @@ Visuals	HANDS_VIEW_ROOMVIEW	Draw hands over Room View	1	1|0	-
 Visuals	HANDS_ROOMVIEW	Room View detection	auto	auto|on|off	-
 Visuals	HANDS_VIEW_SMOOTH	Interpolate the hand overlay	1	1|0	-
 Visuals	HANDS_VIEW_HOLD	Hold a lost hand overlay (s)	3	0:30	-
-System	AUTO_RECOVER	Automatically recover stalled tracking	1	1|0	watchdog
-System	DEBUG	Verbose service diagnostics	0	0|1	camd,track,view
-System	HANDS_TOUCH_DEBUG	Direct Touch diagnostics	0	0|1	-
-System	HANDS_FLAG_BUFFER	Keep a diagnostic crop buffer in RAM	0	0|1	track
-System	HANDS_FLAG_SECONDS	Diagnostic buffer duration (s)	12	1:60	track
-System	HANDS_FLAG_CROP	Diagnostic crop size (px)	224	64:512	track
-System	HANDS_FLAG_MB	Diagnostic buffer limit (MiB)	80	8:1024	track
+Other	AUTO_RECOVER	Automatically recover stalled tracking	1	1|0	watchdog
+Other	DEBUG	Verbose service diagnostics	0	0|1	camd,track,view
+Other	HANDS_TOUCH_DEBUG	Direct Touch diagnostics	0	0|1	-
+Other	HANDS_FLAG_BUFFER	Keep a diagnostic crop buffer in RAM	0	0|1	track
+Other	HANDS_FLAG_SECONDS	Diagnostic buffer duration (s)	12	1:60	track
+Other	HANDS_FLAG_CROP	Diagnostic crop size (px)	224	64:512	track
+Other	HANDS_FLAG_MB	Diagnostic buffer limit (MiB)	80	8:1024	track

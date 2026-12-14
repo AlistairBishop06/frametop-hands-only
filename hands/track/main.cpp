@@ -478,7 +478,7 @@ int main(int argc, char **argv) {
     auto has_models = [](const std::string &dir) {
         return access((dir + "/hand.ncnn.param").c_str(), R_OK) == 0 && access((dir + "/palm.ncnn.param").c_str(), R_OK) == 0;
     };
-    if (backend.empty()) backend = "auto";
+    if (backend.empty()) backend = "quest3";
     const bool use_ume = backend == "auto" || backend == "quest3" || backend == "umetrack" || backend == "mediapipe";
     if (!use_ume && backend != "mercury" && backend != "legacy")
         return std::fprintf(stderr, "HANDS_BACKEND must be auto, quest3, umetrack, mediapipe, mercury or legacy\n"), 1;
@@ -628,7 +628,8 @@ int main(int argc, char **argv) {
             const char *home = std::getenv("HOME");
             std::string reason;
             ume.emplace(nets, pool);
-            if (!ume->open(model_root + "../build/ume", home ? home : "", backend, setting("PERFORMANCE"),
+            const auto preset = setting("PERFORMANCE");
+            if (!ume->open(model_root + "../build/ume", home ? home : "", backend, preset.empty() ? "quality" : preset,
                            threads, used, reason)) {
                 if (!reason.empty()) std::fprintf(stderr, "UmeFrame unavailable: %s. Trying Mercury.\n", reason.c_str());
                 ume.reset();
