@@ -27,7 +27,7 @@ Hand input is for SteamVR menus and panels.
 
 ## Install
 
-On a **Steam Frame** running ARM64 SteamOS, open Konsole in the logged-in steamos session. You need your `sudo` password. Run the installer as `steamos`:
+Open Konsole in the logged-in steamos session. You need your `sudo` password. Run the installer as `steamos`:
 
 ```bash
 git clone https://github.com/AlistairBishop06/frametop-hands-only.git
@@ -35,17 +35,17 @@ cd frametop-hands-only
 ./install.sh
 ```
 
-Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases. The dashboard shows a notice when a newer build is available.
+Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases. The dashboard will show a notice when a newer build is available.
 
 The first-run tutorial guides you through enabling tracking, calibrating both hands, and choosing your controls and hand appearance. Replay it under **Advanced Options → Other**.
 
 ## Uninstall
 
-From the source checkout on the Frame:
+From the `home` folder on the Frame:
 
 ```bash
 cd ~/frametop-hands-only
 ./uninstall.sh
 ```
 
-This removes the FrameHands app, launcher, services, and SteamVR registration while keeping your settings and hand calibration. To also remove those files and cached models, run `./uninstall.sh --config --models`; the script asks before deleting your settings. SteamVR and Frametop are unaffected.
+This removes the FrameHands app, launcher, services, and SteamVR registration while keeping your settings and hand calibration. To also remove those files and cached models, run `./uninstall.sh --config --models`.
