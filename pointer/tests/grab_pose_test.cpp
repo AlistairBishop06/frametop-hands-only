@@ -453,6 +453,11 @@ static void CheckQuickMenu() {
 }
 
 static void CheckDirectTouch() {
+    const V hit{0, 0, -0.6}, normal{0, 0, 1};
+    assert(NearTouchSurface({0.04, 0, -0.55}, hit, normal));
+    assert(!NearTouchSurface({0.04, 0, -0.40}, hit, normal));  // keep the ordinary pinch laser at a distance
+    assert(!NearTouchSurface({0.14, 0, -0.58}, hit, normal));  // cursor belongs to a different part of the panel
+    assert(!NearTouchSurface({0, 0, -0.70}, hit, normal));
     FingertipContact touch;
     const int64_t base = 1'000'000'000;
     const auto sample = [&](int ms, double gap, double u = 0.0, uint64_t panel = 1, uint32_t hand = 1) {
@@ -492,6 +497,44 @@ static void CheckDirectTouch() {
     assert(!native.Step(1, base, base, hover).tap);
     next.hit->origin.z = -0.4;
     assert(!native.Step(1, base + 33'000'000, base + 33'000'000, next).tap);
+
+    TouchSwipe swipe;
+    const TouchPoint start{1, 0, 0, 0, 0.3, 0.3};
+    swipe.Begin(start, {}, base);
+    auto moved = start;
+    moved.v = 0.004;
+    swipe.Move(moved, {}, base + 25'000'000);
+    assert(!swipe.Scrolling());
+    moved.v = 0.021;
+    swipe.Move(moved, {}, base + 50'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 50'000'000)[1] < 0);
+    assert(swipe.Output(base + 130'000'000) == TouchSwipe::Axes{});
+    swipe.Begin(start, {}, base);
+    moved = start;
+    moved.u = 0.040;
+    swipe.Move(moved, {}, base + 33'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 33'000'000)[0] < 0);
+    assert(swipe.Output(base + 33'000'000)[1] == 0);
+    moved = start;
+    moved.u = 0.018;
+    moved.v = 0.045;
+    swipe.Move(moved, {}, base + 66'000'000);
+    assert(swipe.Output(base + 66'000'000)[0] > 0);  // reversal stays on the locked horizontal axis
+    assert(swipe.Output(base + 66'000'000)[1] == 0);
+    swipe.Begin(start, {}, base);
+    moved = start;
+    moved.v = -0.020;
+    swipe.Move(moved, {}, base + 66'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 66'000'000)[1] > 0);
+    swipe.Begin(hover, {0, 0, -0.5}, base);
+    moved = hover;
+    moved.worldOnly = true;
+    swipe.Move(moved, {0, 0.023, -0.5}, base + 33'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 33'000'000)[1] < 0);
+    swipe.Begin(hover, {0, 0, -0.5}, base);
+    swipe.Move(moved, {-0.03, 0.004, -0.5}, base + 33'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 33'000'000)[0] > 0);
+    assert(swipe.Output(base + 33'000'000)[1] == 0);
 }
 
 int main() {

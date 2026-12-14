@@ -198,6 +198,7 @@
 				{
 					"path": "/user/hand/left/input/joystick",
 					"mode": "scroll",
+					"parameters": { "scroll_mode": "smooth" },
 					"inputs": {
 						"scroll": {
 							"output": "/actions/scroll_smooth/in/scroll"
@@ -207,6 +208,7 @@
 				{
 					"path": "/user/hand/right/input/joystick",
 					"mode": "scroll",
+					"parameters": { "scroll_mode": "smooth" },
 					"inputs": {
 						"scroll": {
 							"output": "/actions/scroll_smooth/in/scroll"
@@ -216,6 +218,7 @@
 				{
 					"path": "/user/treadmill/input/joystick",
 					"mode": "scroll",
+					"parameters": { "scroll_mode": "smooth" },
 					"inputs": {
 						"scroll": {
 							"output": "/actions/scroll_smooth/in/scroll"

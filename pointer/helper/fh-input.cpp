@@ -520,7 +520,8 @@ std::vector<std::string> PointerOverlayKeys() {
     return keys;
 }
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--play-touch-sound") == 0) return pointer_pose::PlayTouchSound();
     vr::EVRInitError error = vr::VRInitError_None;
     vr::VR_Init(&error, vr::VRApplication_Overlay);
     if (error != vr::VRInitError_None) return std::fprintf(stderr, "fh-input: %s\n",
@@ -686,6 +687,7 @@ int main() {
         hand_calibration::Write(wakeFile, std::to_string(now) + "\n");
     };
     bool hmdDisconnected = false;
+    int64_t lastHeadPose = 0;
     for (;; std::this_thread::sleep_for(std::chrono::milliseconds(12))) {
         const int64_t now = NowNs();
         quickMenu.PollCommand();
@@ -720,6 +722,7 @@ int main() {
         if (!vr::VRSystem()->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd)) {
             if (!hmdDisconnected) {
                 hmdDisconnected = true;
+                lastHeadPose = 0;
                 clearStandbyInput();
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -751,6 +754,7 @@ int main() {
         if (calibrationPaused) {
             calibrationPaused = false;
             calibrationEndedAt = now;
+            lastHeadPose = 0;
         }
         if (settings.Changed(now)) {
             floatPointer = handcut::Setting("HANDS_FLOATING_POINTER", "1") != "0";
@@ -813,7 +817,11 @@ int main() {
         vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
         vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0,
                                                         poses, vr::k_unMaxTrackedDeviceCount);
-        if (poses[0].bPoseIsValid) headPose.Write(NowNs(), poses[0].mDeviceToAbsoluteTracking.m);
+        if (poses[0].bPoseIsValid) {
+            if (lastHeadPose && now - lastHeadPose > 1'500'000'000) noteWake(now);
+            lastHeadPose = now;
+            headPose.Write(NowNs(), poses[0].mDeviceToAbsoluteTracking.m);
+        }
         const bool dashboard = vr::VROverlay()->IsDashboardVisible();
         if (mode == InteractionMode::Gaze && dashboard != wasDashboard) {
             if (!menuRequestedAt) stopGaze();
@@ -1151,6 +1159,8 @@ int main() {
                 sentLaser = laser; sentAt = now; sentHandId = sample.id;
                 showPointer(owner, now);
                 if (!holdingRelease) claimPointer(now);
+                if (touchOn && showing && !pressed && !pending[owner] && !grabPose)
+                    directTouch.RememberPinchAim(owner, clickAim, now);
                 if (!holdingRelease && showing && !pressed && !claimAt && claimedAt &&
                     now - claimedAt >= 60'000'000ll && pending[owner] &&
                     now - pending[owner] < kPendingTimeoutNs) {

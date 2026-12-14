@@ -7,6 +7,8 @@
 
 namespace pointer_pose {
 
+int PlayTouchSound();
+
 struct ContactMarker {
     V point, normal;
 };

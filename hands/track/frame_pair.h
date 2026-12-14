@@ -18,21 +18,21 @@ class CaptureGap {
 public:
     // A headset can stop sending camera frames without suspending Linux.
     // Reset once when they return, then rearm after normal flow resumes.
-    bool Observe(uint64_t dequeue) {
-        if (!dequeue || dequeue <= last_) return false;
+    uint64_t Observe(uint64_t dequeue) {
+        if (!dequeue || dequeue <= last_) return 0;
         const auto previous = last_;
         last_ = dequeue;
-        if (!previous) return false;
+        if (!previous) return 0;
         const auto gap = dequeue - previous;
         if (gap <= 150'000'000) {
             normal_ = std::min(normal_ + 1, 3u);
             if (normal_ == 3) armed_ = true;
-            return false;
+            return 0;
         }
         normal_ = 0;
-        if (!armed_ || gap < 550'000'000) return false;
+        if (!armed_ || gap < 550'000'000) return 0;
         armed_ = false;
-        return true;
+        return gap;
     }
 
 private:

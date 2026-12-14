@@ -368,6 +368,7 @@ private:
             break;
         case kHide:
             state_.visible = false;
+            state_.scrollX = state_.scrollY = 0;
             break;
         case kShow:
             state_.visible = true;

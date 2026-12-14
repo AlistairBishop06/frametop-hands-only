@@ -13,5 +13,5 @@ python3 touch-sound.py build/touch.wav
 read -r -a openvr_libs <<< "$OPENVR_LIBS"
 "$cxx" -std=c++17 -O2 -Wall -Ibuild/include -I../renderer \
   -o build/fh-input helper/fh-input.cpp helper/quick_menu.cpp helper/direct_touch.cpp helper/touch_feedback.cpp \
-  ../renderer/handcut.cpp "${openvr_libs[@]}" -lpthread
+  helper/touch_audio.cpp ../renderer/handcut.cpp "${openvr_libs[@]}" -lpthread -ldl
 strip --strip-unneeded build/driver_fh_pointer.so build/fh-input

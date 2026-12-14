@@ -20,6 +20,7 @@ public:
     DirectTouch();
     ~DirectTouch();
     bool HasPress() const;
+    void RememberPinchAim(int side, AimRay ray, int64_t now);
     bool Update(const std::array<TouchFinger, 2> &fingers, const vr::HmdMatrix34_t &head,
                 const std::vector<std::string> &keys, const std::vector<std::string> &discovered,
                 const std::vector<vr::VROverlayHandle_t> &observed,

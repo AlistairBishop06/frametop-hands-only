@@ -14,7 +14,7 @@ https://github.com/user-attachments/assets/d31556e3-e168-478f-afe6-6e1b06d02231
 ## What it does
 
 - **Aim & Pinch** to click, drag, and tilt floating windows by turning your wrist.
-- **Direct Touch** to tap supported panels with either index finger. A dot shows where you will tap, and a ripple confirms the click. Enable the optional tap sound under **Advanced Options → Other**.
+- **Direct Touch** to tap or swipe horizontally and vertically on supported panels with either index finger. A dot shows where you will tap, and a ripple confirms the click. Enable the optional tap sound under **Advanced Options → Other**.
 - **Gaze Assisted** lets you choose eye tracking or headset-centre aim. Pinch to click and turn your head to move floating windows. Eye tracking falls back to head aim when needed.
 - **Gestures** can open a quick menu when you hold both fists for about a second. Choose what appears under **Quick menu options** and which hand holds it under **Advanced Options → Pointer**. Use your other hand to select.
 - **Calibrate hands** saves a personal fit for each hand and pauses hand input during capture. Use a controller to continue or cancel.

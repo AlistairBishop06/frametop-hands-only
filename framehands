@@ -477,23 +477,23 @@ class TrackingRecovery:
         self.last_wake = self.wake_pending = None
 
     def observe(self, now, cameras, seq, wake=None):
-        if wake is not None and 0 <= now - wake < 12 and (self.last_wake is None or wake > self.last_wake):
+        if (wake is not None and 0 <= now - wake < 12
+                and (self.last_wake is None or wake > self.last_wake + 3)):
             self.last_wake = self.wake_pending = wake
             self.previous, self.slow = None, 0
         prev = self.previous
         self.previous = (now, cameras, seq)
         elapsed = now - prev[0] if prev else 0
         healthy = (elapsed > 0 and seq is not None and prev[2] is not None and seq - prev[2] >= 8 * elapsed)
-        # On a confirmed wake, an alive broker with no frames is also a stall.
+        # Camera publication can look healthy while the renderer or input
+        # helper is still stuck in its pre-sleep SteamVR session state.
         if self.wake_pending is not None:
-            if healthy:
-                self.wake_pending = None
-            elif now - self.wake_pending >= 4 and now - self.last_restart >= 8:
+            if now - self.wake_pending >= 1 and now - self.last_restart >= 8:
                 self.wake_pending = None
                 self.previous, self.slow = None, 0
                 self.last_restart = now
                 self.restart_tracker_first = True
-                return UNITS[:2]
+                return UNITS
             return ()
         if prev is None or cameras is None or prev[1] is None or cameras[0] != prev[1][0]:
             self.slow = 0
@@ -533,24 +533,30 @@ def watchdog():
             system_wake = now
         sleep_offset = offset
         cfg = config()
+        wanted = selected()
         if (cfg.get("AUTO_RECOVER", "1") == "0" or cfg.get("AUTO_START", "1") == "0"
-                or not selected() or not active("steamvr.service")
-                or not active("framehands-track.service") or not active("framehands-camd.service")
-                or (RUN / "park").exists() or GAME_PAUSE.exists()):
+                or not wanted or not active("steamvr.service") or (RUN / "park").exists() or GAME_PAUSE.exists()
+                or not active("framehands-track.service") or not active("framehands-camd.service")):
             recovery.previous, recovery.slow, recovery.wake_pending = None, 0, None
             recovery.last_wake = now
             continue
         data = shared(RUN / "hands", b"FHHANDS1", 64)
         seq = struct.unpack_from("<Q", data, 16)[0] if data else None
-        try:
-            hmd_wake = int((RUN / "hmd-wake").read_text()) / 1_000_000_000
-        except (OSError, ValueError):
-            hmd_wake = 0.0
-        units = recovery.observe(now, camera_activity(), seq, max(hmd_wake, system_wake) or None)
+        wake = system_wake
+        for name in ("hmd-wake", "cameras-resumed"):
+            try:
+                stamp = int((RUN / name).read_text()) / 1_000_000_000
+                if 0 <= now - stamp < 12:
+                    wake = max(wake, stamp)
+            except (OSError, ValueError):
+                pass
+        units = recovery.observe(now, camera_activity(), seq, wake or None)
         if not units:
             continue
-        print("framehands watchdog: tracking has stalled. Restarting "
-              + ", ".join(units), flush=True)
+        after_wake = units == UNITS
+        units = tuple(unit for unit in units if unit in wanted)
+        print("framehands watchdog: " + ("headset resumed" if after_wake else "tracking has stalled")
+              + ". Restarting " + ", ".join(units), flush=True)
         result = ctl("restart", *units)
         if result.returncode:
             print("framehands watchdog: restart failed:", result.stderr.strip(), flush=True)

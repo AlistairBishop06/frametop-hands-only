@@ -26,7 +26,7 @@ int main() {
     assert(!wake.Observe(1 * ms));
     assert(!wake.Observe(34 * ms));
     assert(!wake.Observe(34 * ms));  // reading the same slot is not a wake
-    assert(wake.Observe(900 * ms));   // the headset can pause without suspending Linux
+    assert(wake.Observe(900 * ms) == 866 * ms);  // the headset can pause without suspending Linux
     assert(!wake.Observe(1900 * ms));  // a trickle of frames cannot cause repeated resets
     for (uint64_t t : {1933, 1967, 2000}) assert(!wake.Observe(t * ms));
     assert(wake.Observe(3000 * ms));

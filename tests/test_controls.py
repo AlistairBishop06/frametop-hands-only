@@ -462,17 +462,19 @@ class ControlTests(unittest.TestCase):
         stream = ((11, 22), [(100, True), (4, False)])
         for now in (10, 12, 14):
             self.assertEqual(recovery.observe(now, stream, 200), ())
-        self.assertEqual(recovery.observe(16, stream, 200, wake=15), ())
-        self.assertEqual(recovery.observe(18, stream, 202, wake=15), ())
-        self.assertEqual(recovery.observe(20, stream, 204, wake=15), cli.UNITS[:2])
+        self.assertEqual(recovery.observe(16, stream, 200, wake=16), ())
+        self.assertEqual(recovery.observe(18, stream, 202, wake=16), cli.UNITS)
         self.assertEqual(recovery.observe(22, None, None, wake=15), ())
         self.assertEqual(recovery.observe(24, None, None, wake=15), ())
 
-    def test_watchdog_leaves_a_healthy_wake_alone(self):
+    def test_wake_recovers_every_worker_even_when_tracker_publication_looks_healthy(self):
         recovery = cli.TrackingRecovery()
         for now in (10, 12, 14, 16, 18):
             stream = ((11, 22), [(now * 30, True)])
-            self.assertEqual(recovery.observe(now, stream, now * 60, wake=9), ())
+            # A second signal from the same wake does not cause a second restart.
+            wake = None if now == 10 else 12 if now <= 14 else 13
+            self.assertEqual(recovery.observe(now, stream, now * 60, wake=wake),
+                             cli.UNITS if now == 14 else ())
         self.assertIsNone(recovery.wake_pending)
 
     def test_watchdog_is_only_enabled_when_tracking_is_autostarted(self):

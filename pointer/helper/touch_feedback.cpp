@@ -1,7 +1,6 @@
 #include "touch_feedback.h"
 
 #include <cerrno>
-#include <filesystem>
 #include <spawn.h>
 #include <string>
 #include <sys/wait.h>
@@ -79,12 +78,8 @@ void TouchFeedback::Play(bool enabled) {
         if (result > 0 || (result < 0 && errno == ECHILD)) audio_ = 0;
     }
     if (!enabled || audio_ > 0) return;
-    std::error_code error;
-    const auto exe = std::filesystem::read_symlink("/proc/self/exe", error);
-    if (error) return;
-    const auto wav = (exe.parent_path() / "touch.wav").string();
-    const char *args[] = {"pw-play", wav.c_str(), nullptr};
-    if (posix_spawnp(&audio_, args[0], nullptr, nullptr, const_cast<char **>(args), environ) != 0)
+    const char *args[] = {"fh-input", "--play-touch-sound", nullptr};
+    if (posix_spawn(&audio_, "/proc/self/exe", nullptr, nullptr, const_cast<char **>(args), environ) != 0)
         audio_ = 0;
 }
 
