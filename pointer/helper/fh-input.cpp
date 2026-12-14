@@ -8,6 +8,7 @@
 #include "gaze_pointer.h"
 #include "gesture_rules.h"
 #include "pointer_aim.h"
+#include "quick_menu.h"
 
 #include <openvr.h>
 #include <sys/socket.h>
@@ -242,7 +243,7 @@ public:
         panels_.clear();
         auto *overlays = vr::VROverlay();
         const auto add = [&](vr::VROverlayHandle_t panel, std::string_view key) {
-            if (panel == vr::k_ulOverlayHandleInvalid || key == "framehands.gaze.dot" ||
+            if (panel == vr::k_ulOverlayHandleInvalid || key == "framehands.gaze.dot" || key == pointer_pose::kQuickOverlayKey ||
                 key.find("system.cursor") == 0 || key.find("system.pointer") == 0 ||
                 std::any_of(panels_.begin(), panels_.end(), [=](const Panel &p) { return p.handle == panel; })) return;
             // The window controls have useful planes even when they have no texture.
@@ -446,6 +447,7 @@ private:
             return;
         overlays->SetOverlayInputMethod(handle_, vr::VROverlayInputMethod_None);
         overlays->SetOverlayFlag(handle_, vr::VROverlayFlags_NoBackside, true);
+        overlays->SetOverlayFlag(handle_, vr::VROverlayFlags_VisibleInDashboard, true);
         overlays->SetOverlaySortOrder(handle_, 150);
         constexpr int size = 32;
         std::array<uint8_t, size * size * 4> pixels{};
@@ -544,6 +546,7 @@ int main() {
     bool reportedEyeAim = false, eyeAimWasReported = false;
     GazeClick gazeClick;
     pointer_pose::TwoFistMenuGesture menuGesture;
+    pointer_pose::QuickMenu quickMenu;
     bool twoFistMenu = framehands::TwoFistMenuEnabled();
     bool interactionEnabled = framehands::InteractionEnabled();
     GazeSurfaces gazeSurfaces;
@@ -559,6 +562,17 @@ int main() {
         return std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
     };
     int smoothness = pointerSmoothness();
+    const auto gazeRay = [&](AimRay head, int64_t now) {
+        if (gazeSource != framehands::GazeSource::Eyes) return head;
+        const auto ray = gazeAim.Step(head, eyeInput.Read(head), now);
+        if (!eyeAimWasReported || reportedEyeAim != gazeAim.UsingEyes()) {
+            eyeAimWasReported = true;
+            reportedEyeAim = gazeAim.UsingEyes();
+            std::fprintf(stderr, "fh-input: Gaze Assisted using %s\n",
+                         reportedEyeAim ? "SteamVR eye tracking" : "head aim (eye gaze unavailable)");
+        }
+        return ray;
+    };
     ft_conf::Watch settings;
     auto extraOverlayKeys = handcut::Setting("HANDS_TOUCH_OVERLAY_KEYS", "");
     int64_t nextOverlayScan = 0;
@@ -669,6 +683,7 @@ int main() {
     for (; vr::VRSystem()->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd);
          std::this_thread::sleep_for(std::chrono::milliseconds(12))) {
         const int64_t now = NowNs();
+        quickMenu.PollCommand();
         vr::VREvent_t event;
         while (vr::VRSystem()->PollNextEvent(&event, sizeof event)) {
             if (event.eventType == vr::VREvent_Quit) goto done;
@@ -696,6 +711,7 @@ int main() {
         if (hand_calibration::InputPaused(calibrationRequest, calibrationStatus, now)) {
             if (!calibrationPaused) {
                 stopMenu();
+                quickMenu.Close();
                 resetInteraction();
                 Send(fd, "hide");
                 menuGesture = {};
@@ -723,7 +739,17 @@ int main() {
             if (twoFistMenu != newTwoFistMenu) {
                 twoFistMenu = newTwoFistMenu;
                 menuGesture = {};
+                if (!twoFistMenu && quickMenu.IsOpen()) {
+                    quickMenu.Close();
+                    resetInteraction();
+                }
                 if (menuRequestedAt) stopMenu();
+            }
+            const int previousAnchor = quickMenu.AnchorSide();
+            quickMenu.RefreshSettings();
+            if (previousAnchor != quickMenu.AnchorSide()) {
+                aim.Reset();
+                gazeDot.Hide();
             }
             touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
             debug = handcut::Setting("DEBUG", "0") == "1";
@@ -778,8 +804,10 @@ int main() {
                                    !(grabPose && grabPose->HoldingRelease(now));
             if (menuGesture.Step(left.captureNs == right.captureNs ? left.captureNs : 0, now,
                                  gripId(0), gripId(1), left.down, right.down, canToggle)) {
-                resetInteraction();
-                menuRequestedAt = now;
+                if (quickMenu.IsOpen()) {
+                    quickMenu.Close();
+                    resetInteraction();
+                } else if (quickMenu.Open(now)) resetInteraction();
             }
         }
         if (menuRequestedAt) {
@@ -809,6 +837,43 @@ int main() {
             }
             continue;
         }
+        if (quickMenu.IsOpen()) {
+            const auto &hmd = poses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking;
+            const V viewer = Position(hmd);
+            const int anchorSide = quickMenu.AnchorSide();
+            const int inputSide = 1 - anchorSide;
+            std::optional<V> anchor;
+            if (side[anchorSide]) {
+                double palm[3];
+                side[anchorSide]->Palm(palm);
+                anchor = V{palm[0], palm[1], palm[2]};
+            }
+            pointer_pose::QuickMenuPointer input;
+            const auto &g = hands.pinch(inputSide);
+            if (side[inputSide] && measured[inputSide] && g.tracked && !g.lost && g.handId == measured[inputSide]->id &&
+                now - g.captureNs <= kGestureStaleNs && !hands.grip(0).down && !hands.grip(1).down) {
+                input.hand = g.handId;
+                input.pinching = g.down;
+                if (mode == InteractionMode::Gaze) {
+                    const auto head = HeadGazeRay(viewer, {-hmd.m[0][2], -hmd.m[1][2], -hmd.m[2][2]});
+                    if (head) input.ray = gazeRay(*head, now);
+                } else {
+                    const auto &sample = *measured[inputSide];
+                    const auto &captureHead = hands.captureHead();
+                    const V knuckle = (Point(sample.p[5]) + Point(sample.p[9])) * 0.5;
+                    const V headRight{captureHead.m[0][0], captureHead.m[1][0], captureHead.m[2][0]};
+                    input.ray = aim.Step(knuckle, Position(captureHead), headRight, sample.right, sample.id,
+                                         sample.stereo, sample.captureNs, now, smoothness);
+                    if (touchOn && side[inputSide]->stereo && !g.down) input.fingertip = Point(side[inputSide]->p[8]);
+                }
+            }
+            const auto menu = quickMenu.Step(anchor, viewer, input, now);
+            if (!quickMenu.IsOpen() || menu.toggleSteamVR) resetInteraction();
+            else if (menu.cursorDepth && input.ray) gazeDot.Place(*input.ray, *menu.cursorDepth, viewer);
+            else gazeDot.Hide();
+            if (menu.toggleSteamVR) menuRequestedAt = now;
+            continue;
+        }
         if (twoFistMenu && !interactionEnabled) continue;
         if (mode == InteractionMode::Gaze) {
             if (!dashboard && floatPointer && now >= nextGazeScene) {
@@ -827,14 +892,7 @@ int main() {
                 stopGaze();
                 continue;
             }
-            const bool eyes = gazeSource == framehands::GazeSource::Eyes;
-            const auto live = eyes ? gazeAim.Step(*head, eyeInput.Read(*head), now) : *head;
-            if (eyes && (!eyeAimWasReported || reportedEyeAim != gazeAim.UsingEyes())) {
-                eyeAimWasReported = true;
-                reportedEyeAim = gazeAim.UsingEyes();
-                std::fprintf(stderr, "fh-input: Gaze Assisted using %s\n",
-                             reportedEyeAim ? "SteamVR eye tracking" : "head aim (eye gaze unavailable)");
-            }
+            const auto live = gazeRay(*head, now);
             GazeHand pinch[2]{};
             for (int s = 0; s < 2; ++s) {
                 const auto &g = hands.pinch(s);
@@ -1227,6 +1285,7 @@ done:
     if (menuButtonDown) Send(fd, "btn system 0");
     releaseGrabLock();
     Send(fd, "hide");
+    quickMenu.Destroy();
     gazeDot.Destroy();
     close(fd);
     vr::VR_Shutdown();

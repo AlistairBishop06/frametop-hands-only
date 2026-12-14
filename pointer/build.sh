@@ -11,5 +11,5 @@ build/grab-pose-test
   -o build/driver_fh_pointer.so driver/driver_fh_pointer.cpp -lpthread
 read -r -a openvr_libs <<< "$OPENVR_LIBS"
 "$cxx" -std=c++17 -O2 -Wall -Ibuild/include -I../renderer \
-  -o build/fh-input helper/fh-input.cpp ../renderer/handcut.cpp "${openvr_libs[@]}" -lpthread
+  -o build/fh-input helper/fh-input.cpp helper/quick_menu.cpp ../renderer/handcut.cpp "${openvr_libs[@]}" -lpthread
 strip --strip-unneeded build/driver_fh_pointer.so build/fh-input

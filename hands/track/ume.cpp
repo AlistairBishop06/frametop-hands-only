@@ -69,7 +69,7 @@ bool UmeTracker::open(const std::filesystem::path &runtime, const std::filesyste
     const auto open_ = reinterpret_cast<decltype(&fh_ume_open_v1)>(dlsym(library_, "fh_ume_open_v1"));
     close_ = reinterpret_cast<decltype(close_)>(dlsym(library_, "fh_ume_close"));
     reset_ = reinterpret_cast<decltype(reset_)>(dlsym(library_, "fh_ume_reset"));
-    step_ = reinterpret_cast<decltype(step_)>(dlsym(library_, "fh_ume_step_v2"));
+    step_ = reinterpret_cast<decltype(step_)>(dlsym(library_, "fh_ume_step_v3"));
     if (!open_ || !close_ || !reset_ || !step_) {
         error = "UmeFrame engine has an incompatible interface";
         return false;
@@ -206,7 +206,9 @@ bool UmeTracker::step(const std::map<std::string, Image> &images, uint64_t captu
     }
     float head[3][4];
     UmeHand output[2]{};
-    if (!step_(engine_, images_.data(), int64_t(capture), head_.At(capture, now, head) ? head : nullptr, seeds, output))
+    int view_counts[2]{};
+    if (!step_(engine_, images_.data(), int64_t(capture), head_.At(capture, now, head) ? head : nullptr,
+               seeds, output, view_counts))
         return false;
 
     int probe = -1;
@@ -230,9 +232,8 @@ bool UmeTracker::step(const std::map<std::string, Image> &images, uint64_t captu
         hand.right_score = side;
         hand.has_pts = true;
         hand.ume = true;
-        // The backend may use different cameras for each hand. It reports a
-        // native model pose, with no stereo residual or per-hand view mask.
-        hand.nviews = 1;
+        // Use the views that solved this hand, which can differ from the cameras available to the tracker.
+        hand.nviews = std::max(1, view_counts[side]);
         for (int j = 0; j < 21; ++j) {
             const auto &p = output[side].joints[j];
             hand.pts[j] = hand.smooth[j] = {p[0], p[1], p[2]};

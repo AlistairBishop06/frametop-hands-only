@@ -1,5 +1,7 @@
 #include "../helper/gaze_pointer.h"
 #include "../helper/gesture_rules.h"
+#include "../helper/quick_menu_input.h"
+#include "../../config/quick_menu.h"
 
 #include <cassert>
 #include <iostream>
@@ -193,8 +195,19 @@ static void CheckGrabReacquisition() {
         step();
     }
     for (int frame = 0; frame < 20; ++frame) step();
+    const auto farther = grab.Pose();
+    assert(std::abs(farther.origin.z + 0.128) < 0.003);
+    assert(RotationDistance(farther.rotation, Pitch(0.56)) < 0.025);
+    assert(grab.HasDragged());
+
+    // Pull the window back while keeping the same wrist tilt.
+    for (int frame = 0; frame < 5; ++frame) {
+        sample.knuckle.z += 0.016;
+        step();
+    }
+    for (int frame = 0; frame < 20; ++frame) step();
     const auto moved = grab.Pose();
-    assert(std::abs(moved.origin.z + 0.128) < 0.003);
+    assert(std::abs(moved.origin.z + 0.048) < 0.003);
     assert(RotationDistance(moved.rotation, Pitch(0.56)) < 0.025);
     assert(grab.HasDragged());
 
@@ -393,26 +406,53 @@ static void CheckTwoFistMenu() {
     assert(!step(290, false, false));
     assert(!step(350, true, true));
     assert(!menu.Step(base + 350'000'000, base + 750'000'000, 1, 2, true, true, true));
-    assert(!step(760, true, true));
-    assert(!step(860, true, true));
-    assert(!step(960, true, true));
-    assert(step(1060, true, true));
-    assert(!step(1160, true, true));
-    assert(!step(1260, false, true));
-    assert(!step(1360, true, true));
-    assert(!step(1460, true, true));
-    assert(!step(1560, true, true));
-    assert(!step(1660, true, true));
+    for (int ms = 760; ms < 1760; ms += 100) assert(!step(ms, true, true));
+    assert(step(1760, true, true));
+    assert(!step(1860, true, true));
+    assert(!step(1960, false, true));
+    for (int ms = 2060; ms <= 3060; ms += 100) assert(!step(ms, true, true));
 
     // Releasing both hands enables the next toggle. Reassigning a hand
     // partway through the hold restarts the timer.
-    assert(!step(1760, false, false));
-    assert(!step(1860, true, true));
-    assert(!step(1960, true, true));
-    assert(!step(2060, true, true, 3));
-    assert(!step(2160, true, true, 3));
-    assert(!step(2260, true, true, 3));
-    assert(step(2360, true, true, 3));
+    assert(!step(3160, false, false));
+    assert(!step(3260, true, true));
+    assert(!step(3360, true, true));
+    for (int ms = 3460; ms < 4460; ms += 100) assert(!step(ms, true, true, 3));
+    assert(step(4460, true, true, 3));
+}
+
+static void CheckQuickMenu() {
+    const V viewer{}, palm{0.2, -0.28, -0.55};
+    const V movedBy{0.07, 0.04, -0.09};
+    const auto plane = QuickMenuPlane::AtHand(palm, viewer, 0.30, 0.22).value();
+    const auto moved = QuickMenuPlane::AtHand(palm + movedBy, viewer + movedBy, 0.30, 0.22).value();
+    assert(Length(moved.center - plane.center - movedBy) < 1e-8);
+    assert(!QuickMenuPlane::AtHand(viewer, viewer, 0.30, 0.22));
+    const V button = plane.center + plane.up * 0.05 - plane.right * 0.07;
+    const V ray = button - viewer;
+    const auto depth = plane.Intersect({viewer, ray * (1 / Length(ray))});
+    assert(depth && std::abs(*depth - Length(ray)) < 1e-8);
+    const auto tip = plane.Project(button + plane.normal * 0.02);
+    assert(tip.x < 0.5 && tip.y < 0.5 && std::abs(tip.z - 0.02) < 1e-8);
+    assert(!plane.Intersect({button - plane.normal, plane.normal}));
+
+    QuickMenuClick click;
+    assert(click.Step(1, true, 0, -1, false) == -1);  // the pinch was already down
+    assert(click.Step(1, false, 0, -1, false) == -1);
+    assert(click.Step(1, true, 1, -1, false) == 0);   // activate the aim before the pinch
+    assert(click.Step(1, true, 1, -1, false) == -1);
+    assert(click.Step(2, true, 1, -1, false) == -1);  // newly acquired hand
+    assert(click.Step(2, false, 1, 1, false) == -1);  // tip already over the panel
+    assert(click.Step(2, false, 1, -1, true) == -1);
+    assert(click.Step(2, false, 1, 1, false) == 1);
+    assert(click.Step(2, false, 2, 2, false) == -1);  // lift before tapping again
+    using namespace framehands;
+    assert(QuickMenuAnchorSide("left") == 0);
+    assert(QuickMenuAnchorSide("right") == 1);
+    assert(QuickMenuAnchorSide("") == 1);
+    assert(SerializeQuickItems(ParseQuickItems(kDefaultQuickItems)) == kDefaultQuickItems);
+    assert(SerializeQuickItems(ParseQuickItems("colour,obsolete,overlay")) == "overlay,colour");
+    assert(SerializeQuickItems(ParseQuickItems("none")) == "none");
 }
 
 int main() {
@@ -426,5 +466,6 @@ int main() {
     CheckGazeDrag(false);
     CheckGazeDrag(true);
     CheckTwoFistMenu();
-    std::cout << "Pointer aim, window grabs, gaze, and two-fist menu checks passed\n";
+    CheckQuickMenu();
+    std::cout << "Pointer aim, window grabs, gaze, and quick menu checks passed\n";
 }

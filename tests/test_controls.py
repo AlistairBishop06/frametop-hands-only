@@ -117,6 +117,31 @@ class ControlTests(unittest.TestCase):
             self.assertIn("error\tHANDS_TRACKING_HZ", output.getvalue())
             ctl.assert_not_called()
 
+    def test_quick_menu_hand_previews_and_saves_without_restarting(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
+             patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "active", return_value=True), \
+             patch.object(cli, "ctl") as ctl, patch.object(cli.signal, "signal"), \
+             patch.object(cli.sys, "stdout", new_callable=io.StringIO) as output:
+            key = "HANDS_QUICK_MENU_HAND"
+            self.assertEqual(cli.advanced_options()[key][0], "right")
+
+            def commands():
+                yield f"preview\t{key}\tleft\n"
+                self.assertEqual(cli.config()[key], "left")
+                self.assertFalse(cli.CONFIG.exists())
+                yield f"preview\t{key}\tboth\n"
+                self.assertEqual(cli.config()[key], "left")
+                yield "save\n"
+                yield "reset\n"
+                self.assertEqual(cli.config()[key], "right")
+                yield "cancel\n"
+
+            with patch.object(cli.sys, "stdin", commands()):
+                cli.advanced_session()
+            self.assertEqual(cli.config()[key], "left")
+            self.assertIn(f"error\t{key}", output.getvalue())
+            ctl.assert_not_called()
+
     def test_preview_batch_reloads_each_affected_service_once(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
              patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "GAME_PAUSE", Path(temp) / "paused"), \
@@ -338,6 +363,17 @@ class ControlTests(unittest.TestCase):
             cli.GAME_PAUSE.touch()
             self.assertEqual(cli.main(["two-fist-menu", "on"]), 0)
             self.assertFalse(any(c[0] == "start" for c in commands))
+
+    def test_quick_menu_options_save_without_restarting_input(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp) / "config"), \
+             patch.object(cli, "ctl") as ctl:
+            self.assertEqual(cli.main(["quick-menu-items", "overlay,colour,model"]), 0)
+            self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_QUICK_MENU_ITEMS"], "overlay,colour,model")
+            self.assertEqual(cli.main(["quick-menu-items", "overlay,unknown"]), 1)
+            self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_QUICK_MENU_ITEMS"], "overlay,colour,model")
+            self.assertEqual(cli.main(["quick-menu-items", "none"]), 0)
+            self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_QUICK_MENU_ITEMS"], "none")
+            ctl.assert_not_called()
 
     def test_visuals_toggle_only_starts_and_stops_the_view(self):
         commands = []

@@ -16,7 +16,7 @@ https://github.com/user-attachments/assets/d31556e3-e168-478f-afe6-6e1b06d02231
 - **Aim & Pinch** to click, drag, and tilt floating windows by turning your wrist.
 - **Direct Touch** to tap supported panels with your fingertip.
 - **Gaze Assisted** lets you choose eye tracking or headset-centre aim. Pinch to click and turn your head to move floating windows. Eye tracking falls back to head aim when needed.
-- **Gestures** includes an optional two-fist hold to open or close the SteamVR menu.
+- **Gestures** can open a quick menu when you hold both fists for about a second. Choose what appears under **Quick menu options** and which hand holds it under **Advanced Options → Pointer**. Use your other hand to select.
 - **Calibrate hands** saves a personal fit for each hand and pauses hand input during capture. Use a controller to continue or cancel.
 - **Tracking backend** defaults to bundled UmeTrack with the Quality preset. UmeTrack is available for noncommercial use. Quest 3 can use local model files. Mercury and Legacy provide fallbacks. [Model setup](hands/README.md#use-quest-3-or-umetrack-models)
 - **Hand Visuals** offers a gallery of hand models, eight colours, adjustable smoothing, and a visibility toggle.
@@ -27,7 +27,7 @@ Hand input is for SteamVR menus and panels.
 
 ## Install
 
-On a **Steam Frame** running ARM64 SteamOS, open Konsole in the logged-in steamos session. You need your `sudo` password. Run the installer as `steamos`, not with `sudo`:
+Open Konsole in the logged-in steamos session. You need your `sudo` password. Run the installer as `steamos`:
 
 ```bash
 git clone https://github.com/AlistairBishop06/frametop-hands-only.git
@@ -37,7 +37,7 @@ cd frametop-hands-only
 
 Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases. The dashboard shows a notice when a newer build is available.
 
-The first-run tutorial guides you through enabling tracking, calibrating both hands, and choosing your controls and hand appearance. Replay it under **Advanced Options → Other**.
+The first-run tutorial covers tracking, calibration, interaction, hand visuals, and the quick menu. Replay it under **Advanced Options → Other**.
 
 ## Uninstall
 

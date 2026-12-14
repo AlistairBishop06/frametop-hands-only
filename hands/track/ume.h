@@ -38,7 +38,7 @@ private:
     void *library_ = nullptr, *engine_ = nullptr;
     decltype(&fh_ume_close) close_ = nullptr;
     decltype(&fh_ume_reset) reset_ = nullptr;
-    decltype(&fh_ume_step_v2) step_ = nullptr;
+    decltype(&fh_ume_step_v3) step_ = nullptr;
     std::vector<Camera> cameras_;
     std::vector<UmeImage> images_;
     std::array<Hand, 2> hands_{};

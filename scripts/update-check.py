@@ -28,6 +28,6 @@ print("Retest Interaction Mode switching, pinch clicks from either hand, and phy
 print("Retest Gaze Assisted on the Steam Store and floating window controls. Check that vrcmd --overlays lists Steam's menu and floating footer, the dot stays small, and the click lands on the dot.")
 print("Retest that the gaze beam stays out of view away from panels, and that floating windows follow head movement during a pinch and stay in place on release.")
 print("Retest SteamVR eye gaze availability in the dashboard and on floating panels. Look with your eyes, blink, pinch to click, and verify head aim takes over when eye tracking is unavailable.")
-print("Retest that the optional two-fist gesture toggles the SteamVR menu once per hold and becomes ready again after both hands open.")
+print("Retest opening and closing the Quick Menu with both fists, switching the menu between hands, and selecting with the opposite hand in all interaction modes. Verify the SteamVR dashboard toggle and turning off tracking from the Quick Menu.")
 print("Retest small-button clicks, small head movements while holding the hand still, and deliberate pointer sweeps. Then move and tilt a floated panel and check that it keeps its position and tilt after release.")
 sys.exit(0 if all(checks.values()) else 1)

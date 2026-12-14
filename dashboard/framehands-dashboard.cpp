@@ -5,6 +5,7 @@
 #include "../config/hand_calibration.h"
 #include "../config/tracking_rate.h"
 #include "../config/interaction_mode.h"
+#include "../config/quick_menu.h"
 #include "advanced_options.h"
 #include "game_scene.h"
 #include <algorithm>
@@ -29,7 +30,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #define STB_TRUETYPE_IMPLEMENTATION
-#include "assets/stb_truetype.h"
+#include "overlay_font.h"
 
 namespace {
 using framehands::InteractionMode;
@@ -54,7 +55,8 @@ constexpr Box kAdvancedSave{972, 1442, 1224, 1522};
 constexpr Box kGazeField{768, 572, 1192, 612};
 constexpr Box kGazeHead{768, 616, 1192, 670};
 constexpr Box kGazeEyes{768, 670, 1192, 724};
-constexpr Box kTwoFistMenu{56, 190, 1224, 355};
+constexpr Box kTwoFistMenu{56, 190, 1224, 408};
+constexpr Box kQuickMenuOptions{56, 432, 1224, 526};
 constexpr Box kCalibrationStart{88, 820, 550, 900};
 constexpr Box kCalibrationReset{624, 820, 1192, 900};
 constexpr Box kCalibrationCard{56, 184, 1224, 934};
@@ -94,16 +96,11 @@ constexpr const char *kColourNames[] = {"red", "orange", "yellow", "green", "blu
 constexpr RGB kColourSwatches[] = {{226, 98, 93}, {240, 159, 80}, {235, 207, 95}, {109, 185, 131},
                                    {101, 159, 223}, {171, 128, 203}, {11, 17, 19}, {241, 245, 245}};
 
-std::vector<uint8_t> fontBytes;
-stbtt_fontinfo fontInfo{};
-bool fontReady = false;
+OverlayFont font;
 void LoadFont() {
     const auto path = std::filesystem::read_symlink("/proc/self/exe")
         .parent_path().parent_path() / "assets/InterVariable.ttf";
-    std::ifstream file(path, std::ios::binary);
-    fontBytes.assign(std::istreambuf_iterator<char>(file), {});
-    fontReady = !fontBytes.empty() && stbtt_InitFont(&fontInfo, fontBytes.data(), 0);
-    if (!fontReady) std::cerr << "framehands-dashboard: Inter font unavailable: " << path << '\n';
+    if (!font.Load(path)) std::cerr << "framehands-dashboard: Inter font unavailable: " << path << '\n';
 }
 // Retained only as a fallback if the packaged font is unavailable.
 const uint8_t *Glyph(char c) {
@@ -180,32 +177,13 @@ void Circle(int cx, int cy, int radius, RGB c) {
             }
 }
 void TextAt(int x0, int y, const std::string &s, int size, RGB c) {
-    if (fontReady) {
-        const float scale = stbtt_ScaleForPixelHeight(&fontInfo, float(size));
-        int ascent = 0, descent = 0, gap = 0;
-        stbtt_GetFontVMetrics(&fontInfo, &ascent, &descent, &gap);
-        const int baseline = y + int(std::lround(ascent * scale));
-        float pen = float(x0);
-        for (size_t k = 0; k < s.size(); ++k) {
-            const unsigned char ch = static_cast<unsigned char>(s[k]);
-            int bw = 0, bh = 0, ox = 0, oy = 0;
-            unsigned char *bitmap = stbtt_GetCodepointBitmap(&fontInfo, 0, scale, ch, &bw, &bh, &ox, &oy);
-            for (int row = 0; row < bh; ++row) for (int col = 0; col < bw; ++col) {
-                const int px = int(std::lround(pen)) + ox + col, py = baseline + oy + row;
-                if (px < 0 || px >= W || py < 0 || py >= H) continue;
-                const int alpha = bitmap[row * bw + col];
-                const size_t at = size_t((py * W + px) * 4);
-                pixels[at] = uint8_t((pixels[at] * (255 - alpha) + c.r * alpha) / 255);
-                pixels[at + 1] = uint8_t((pixels[at + 1] * (255 - alpha) + c.g * alpha) / 255);
-                pixels[at + 2] = uint8_t((pixels[at + 2] * (255 - alpha) + c.b * alpha) / 255);
-            }
-            stbtt_FreeBitmap(bitmap, nullptr);
-            int advance = 0, bearing = 0;
-            stbtt_GetCodepointHMetrics(&fontInfo, ch, &advance, &bearing);
-            pen += advance * scale;
-        }
-        return;
-    }
+    if (font.Draw(x0, y, s, size, [&](int x, int y, int alpha) {
+        if (x < 0 || x >= W || y < 0 || y >= H) return;
+        const auto at = size_t((y * W + x) * 4);
+        pixels[at] = uint8_t((pixels[at] * (255 - alpha) + c.r * alpha) / 255);
+        pixels[at + 1] = uint8_t((pixels[at + 1] * (255 - alpha) + c.g * alpha) / 255);
+        pixels[at + 2] = uint8_t((pixels[at + 2] * (255 - alpha) + c.b * alpha) / 255);
+    })) return;
     for (size_t k = 0; k < s.size(); ++k) {
         const uint8_t *p = Glyph(s[k]);
         for (int r = 0; r < 7; ++r)
@@ -440,13 +418,14 @@ struct CalibrationPanel {
     }
 } calibration;
 
-bool gesturesOpen = false, twoFistMenu = false;
+bool gesturesOpen = false, twoFistMenu = false, quickOptionsOpen = false;
+unsigned quickItems = 0;
 bool gazeDropdown = false;
 GazeSource gazeSource = GazeSource::Eyes;
 AdvancedOptions advanced;
 std::optional<int> advancedRate;
 
-enum class TutorialStep { Off, Welcome, Tracking, Calibration, Options, Smoothness, Colour, Models, Done };
+enum class TutorialStep { Off, Welcome, Tracking, Calibration, Options, Smoothness, Colour, Models, QuickMenu, Done };
 TutorialStep tutorial = TutorialStep::Off;
 
 std::filesystem::path TutorialMarker() {
@@ -525,6 +504,10 @@ void PaintAdvanced() {
         }
         if (option.key == "PERFORMANCE" && !value.empty())
             value[0] = char(std::toupper(static_cast<unsigned char>(value[0])));
+        if (option.key == framehands::kQuickMenuHandKey) {
+            TextAt(84, box.y0 + 48, "Use your other hand to select.", 20, muted);
+            value = framehands::QuickMenuAnchorSide(value) == 0 ? "Left hand" : "Right hand";
+        }
         if (value.empty()) value = "Default";
         if (choices.size() == 2 && (value == "0" || value == "1")) value = value == "1" ? "On" : "Off";
         if (value.size() > 30) value = value.substr(0, 27) + "...";
@@ -558,16 +541,45 @@ void PaintAdvanced() {
     TextAt(1050, 1462, "Save", 28, teal);
 }
 
-void PaintGestures() {
-    const RGB ink{241,245,245}, muted{171,185,189};
+void PaintGestures(bool failed) {
+    const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
     TextAt(56, 49, "Gestures", 46, ink);
     RoundRect(kClose, 20, {39,49,55});
     TextAt(1172, 65, "x", 48, ink);
     RoundRect(kTwoFistMenu, 24, {26,34,39});
-    TextAt(88, 218, "Two-fist SteamVR menu", 32, ink);
-    TextAt(88, 268, "Make a fist with both hands and hold for around 1 second to open or close the menu.", 24, muted);
-    TextAt(88, 310, "Open both hands before repeating.", 22, muted);
+    TextAt(88, 218, "Two-fist quick menu", 32, ink);
+    TextAt(88, 272, "Make a fist with both hands and hold for around 1 second.", 25, muted);
+    TextAt(88, 307, framehands::ReadQuickMenuAnchorSide() == 0
+        ? "The menu follows your left hand. Use your right hand to select."
+        : "The menu follows your right hand. Use your left hand to select.", 25, muted);
+    TextAt(88, 342, "Open both hands, then repeat the gesture to close the menu.", 25, muted);
     Toggle(1048, 213, twoFistMenu);
+    RoundRect(kQuickMenuOptions, 20, {39,49,55});
+    TextAt(88, 456, "Quick menu options", 32, ink);
+    TextAt(1156, 454, ">", 36, teal);
+    if (failed) TextAt(56, 550, "Could not change the gesture setting.", 26, {244,190,105});
+}
+
+Box QuickOptionBox(size_t row) {
+    const int y = 186 + static_cast<int>(row) * 112;
+    return {56, y, 1224, y + 98};
+}
+
+void PaintQuickOptions(bool failed) {
+    const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
+    TextAt(56, 49, "Quick menu options", 46, ink);
+    TextAt(56, 112, "Choose which controls appear in the quick menu.", 26, muted);
+    RoundRect(kClose, 20, {39,49,55});
+    TextAt(1168, 74, "<", 38, teal);
+    for (size_t i = 0; i < std::size(framehands::kQuickOptions); ++i) {
+        const auto &option = framehands::kQuickOptions[i];
+        const Box box = QuickOptionBox(i);
+        RoundRect(box, 18, {26,34,39});
+        TextAt(88, box.y0 + 12, option.label, 30, ink);
+        TextAt(88, box.y0 + 52, option.description, 23, muted);
+        Toggle(1048, box.y0 + 17, quickItems & framehands::QuickBit(option.control));
+    }
+    if (failed) TextAt(56, 1320, "Could not save the quick menu options.", 26, {244,190,105});
 }
 
 void PaintCalibration(bool tracking, bool paused) {
@@ -692,7 +704,8 @@ void PaintDashboard(bool enabled, bool visuals, InteractionMode mode, bool gameP
         return;
     }
     if (gesturesOpen) {
-        PaintGestures();
+        if (quickOptionsOpen) PaintQuickOptions(failed);
+        else PaintGestures(failed);
         return;
     }
     TextAt(56, 49, "FrameHands", 46, ink);
@@ -861,6 +874,15 @@ std::optional<TutorialCard> TutorialContent(bool enabled, bool busy, bool failed
                 handModels.empty() ? "The model gallery is unavailable." :
                 "Open Hand models to preview the styles. Select one to apply it.",
                 "You can change the model and colour whenever you like."};
+        case TutorialStep::QuickMenu:
+            if (quickOptionsOpen) return std::nullopt;
+            if (!gesturesOpen)
+                return TutorialCard{510, kGestures, "Keep controls on your hand",
+                    "Open Gestures to turn on the two-fist quick menu.",
+                    "Choose which hand holds the menu in Advanced Options > Pointer."};
+            return TutorialCard{580, Box{56, 190, 1224, 526}, "Try the two-fist quick menu",
+                "Hold both fists for a second, then select with your free hand.",
+                "Open both hands, then hold both fists again to close the menu."};
         case TutorialStep::Done:
             return TutorialCard{623, {}, "You're ready",
                 "Explore Gestures for shortcuts and Advanced Options for finer control.",
@@ -895,7 +917,8 @@ void PaintTutorial(const TutorialCard &card) {
     RoundRect({108, y, 1172, y + 310}, 24, {82,120,111});
     RoundRect({111, y + 3, 1169, y + 307}, 21, {22,34,38});
     const std::string label = tutorial == TutorialStep::Welcome || tutorial == TutorialStep::Done ? "GETTING STARTED" :
-        "STEP " + std::to_string(int(tutorial) - int(TutorialStep::Tracking) + 1) + " OF 6";
+        "STEP " + std::to_string(int(tutorial) - int(TutorialStep::Tracking) + 1) +
+        " OF " + std::to_string(int(TutorialStep::Done) - int(TutorialStep::Tracking));
     TextAt(148, y + 25, label, 21, teal);
     TextAt(148, y + 61, card.title, 41, ink);
     TextAt(148, y + 122, card.first, 26, muted);
@@ -928,6 +951,7 @@ TutorialClick HandleTutorialClick(float x, float y, bool enabled, bool sliding, 
     if (skip || (card->action && card->Primary().Contains(x, y))) {
         calibration.End();
         calibration.open = false;
+        gesturesOpen = quickOptionsOpen = false;
         gazeDropdown = false;
         failed = false;
         if (skip || tutorial == TutorialStep::Done) FinishTutorial();
@@ -1056,6 +1080,7 @@ int main(int argc, char **argv) {
     InteractionMode mode = ReadInteractionMode();
     gazeSource = ReadGazeSource();
     twoFistMenu = TwoFistMenuEnabled();
+    quickItems = framehands::ReadQuickItems();
     bool gamePause = GamePauseEnabled(), pausedState = GamePaused(), busy = false, failed = false;
     int smoothness = Smoothness();
     handColour = HandColour();
@@ -1285,8 +1310,25 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (gesturesOpen || (!calibration.open && kGestures.Contains(x, y))) {
-                    if (!gesturesOpen) gesturesOpen = true;
-                    else if (kClose.Contains(x, y)) gesturesOpen = false;
+                    if (!gesturesOpen) gesturesOpen = true, failed = false;
+                    else if (quickOptionsOpen) {
+                        if (kClose.Contains(x, y)) quickOptionsOpen = false, failed = false;
+                        else for (size_t i = 0; i < std::size(framehands::kQuickOptions); ++i) {
+                            if (!QuickOptionBox(i).Contains(x, y)) continue;
+                            const auto &option = framehands::kQuickOptions[i];
+                            const auto value = framehands::SerializeQuickItems(quickItems ^ framehands::QuickBit(option.control));
+                            child = fork();
+                            if (child == 0) {
+                                const auto cli = Cli().string();
+                                execl(cli.c_str(), cli.c_str(), "quick-menu-items", value.c_str(), (char *)nullptr);
+                                _exit(127);
+                            }
+                            busy = child > 0;
+                            failed = child < 0;
+                            break;
+                        }
+                    } else if (kClose.Contains(x, y)) gesturesOpen = false, failed = false;
+                    else if (kQuickMenuOptions.Contains(x, y)) quickOptionsOpen = true, failed = false;
                     else if (kTwoFistMenu.Contains(x, y)) {
                         child = fork();
                         if (child == 0) {
@@ -1518,6 +1560,7 @@ int main(int argc, char **argv) {
                 gazeSource = ReadGazeSource();
                 if (mode != InteractionMode::Gaze) gazeDropdown = false;
                 twoFistMenu = TwoFistMenuEnabled();
+                quickItems = framehands::ReadQuickItems();
                 gamePause = GamePauseEnabled();
                 pausedState = GamePaused();
                 smoothness = Smoothness();
@@ -1534,6 +1577,7 @@ int main(int argc, char **argv) {
             const auto currentMode = ReadInteractionMode();
             const auto currentSource = ReadGazeSource();
             const bool currentTwoFistMenu = TwoFistMenuEnabled();
+            const auto currentQuickItems = framehands::ReadQuickItems();
             const bool currentGamePause = GamePauseEnabled(), currentPaused = GamePaused();
             const int currentSmooth = Smoothness();
             const std::string currentColour = HandColour();
@@ -1542,11 +1586,12 @@ int main(int argc, char **argv) {
             const bool calibrationChanged = calibration.open && calibration.Refresh();
             if (!sliding && (calibrationChanged || current != enabled || currentVisuals != visuals || currentMode != mode ||
                              currentSource != gazeSource ||
-                             currentTwoFistMenu != twoFistMenu ||
+                             currentTwoFistMenu != twoFistMenu || currentQuickItems != quickItems ||
                              currentGamePause != gamePause || currentPaused != pausedState || currentSmooth != smoothness ||
                              currentColour != handColour || currentModel != handModel || currentChannel != updateChannel)) {
                 enabled = current; visuals = currentVisuals; mode = currentMode;
                 gazeSource = currentSource;
+                quickItems = currentQuickItems;
                 if (mode != InteractionMode::Gaze) gazeDropdown = false;
                 twoFistMenu = currentTwoFistMenu;
                 gamePause = currentGamePause; pausedState = currentPaused; smoothness = currentSmooth;

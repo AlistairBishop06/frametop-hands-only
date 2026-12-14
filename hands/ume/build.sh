@@ -25,11 +25,12 @@ if [[ ! -f $src/.ready ]] || ! git -C "$src" cat-file -e "$rev^{commit}" 2>/dev/
 fi
 
 # Apply to pristine files even when the dependency cache contains an earlier patch.
-patched=$(mktemp -d "$work/stereo-acquisition.XXXXXX")
+patched=$(mktemp -d "$work/patched.XXXXXX")
 trap 'rm -rf "$patched"' EXIT
-files=(src/backends/backend.h src/backends/umetrack/umetrack_backend.cpp)
+files=(include/fht/hand.h src/backends/backend.h src/backends/mediapipe/hand_fusion.cpp src/backends/umetrack/umetrack_backend.cpp)
 git -C "$src" archive "$rev" "${files[@]}" | tar -x -C "$patched"
 patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/stereo-acquisition.patch"
+patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/hand-view-count.patch"
 for file in "${files[@]}"; do
     if ! cmp -s "$patched/$file" "$src/$file"; then cp "$patched/$file" "$src/$file"; fi
 done

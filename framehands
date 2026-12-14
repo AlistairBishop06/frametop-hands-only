@@ -22,6 +22,8 @@ WATCHDOG_UNIT = "framehands-watchdog.service"
 GAME_MONITOR_UNIT = "framehands-game-monitor.service"
 GAME_PAUSE = RUN / "game-paused"
 INTERACTION_MODES = ("aim", "touch", "gaze")
+QUICK_MENU_ITEMS = ("steamvr", "overlay", "interaction", "tracking", "smoothness", "colour",
+                    "model", "gaze-source", "pause-games", "dashboard")
 
 
 def read_config(path):
@@ -529,7 +531,7 @@ def watchdog():
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="framehands")
     parser.add_argument("command", choices=("start", "stop", "restart", "status", "enable", "disable",
-                                            "gestures", "two-fist-menu", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "gaze-source", "advanced-session", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "hand-model", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
+                                            "gestures", "two-fist-menu", "quick-menu-items", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "gaze-source", "advanced-session", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "hand-model", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
     parser.add_argument("value", nargs="?", help="value for commands such as interaction-mode, hand-model, or update-channel")
     args = parser.parse_args(argv)
     cmd = args.command
@@ -607,7 +609,12 @@ def main(argv=None):
                 raise RuntimeError("usage: framehands two-fist-menu on|off")
             set_config("HANDS_TWO_FIST_MENU", "1" if args.value == "on" else "0")
             sync_input_service()
-            print("Two-fist SteamVR menu:", args.value)
+            print("Two-fist quick menu:", args.value)
+        elif cmd == "quick-menu-items":
+            items = () if args.value == "none" else (args.value or "").split(",")
+            if any(item not in QUICK_MENU_ITEMS for item in items) or len(set(items)) != len(items):
+                raise RuntimeError("usage: framehands quick-menu-items none|<comma-separated control IDs>")
+            set_config("HANDS_QUICK_MENU_ITEMS", ",".join(items) or "none")
         elif cmd in ("visuals-on", "visuals-off"):
             on = cmd == "visuals-on"
             set_config("RENDER", "1" if on else "0")
