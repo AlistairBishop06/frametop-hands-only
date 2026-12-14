@@ -4,42 +4,69 @@ import argparse
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
+import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parent
 CONFIG = Path.home() / ".config/framehands/config"
-RUN = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{getattr(os, 'getuid', lambda: 0)()}")) / "framehands"
+RUN = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{getattr(os, 'getuid', lambda: 0)()}") / "framehands"
 UNITS = ("framehands-camd.service", "framehands-track.service", "framehands-view.service", "framehands-input.service")
 DASHBOARD_UNIT = "framehands-dashboard.service"
 WATCHDOG_UNIT = "framehands-watchdog.service"
 GAME_MONITOR_UNIT = "framehands-game-monitor.service"
 GAME_PAUSE = RUN / "game-paused"
+INTERACTION_MODES = ("aim", "touch", "gaze")
 
 
-def config():
+def read_config(path):
     data = {}
-    if CONFIG.exists():
-        for line in CONFIG.read_text().splitlines():
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                key, value = line.split("=", 1)
-                data[key] = value.strip().strip("'\"")
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return data
+    for line in lines:
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, value = line.split("=", 1)
+            data[key] = value.strip().strip("'\"")
     return data
 
 
-def set_config(key, value):
+def config():
+    return read_config(CONFIG) | read_config(RUN / "advanced-preview")
+
+
+def write_atomic(path, text):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(text)
+            stream.close()
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def set_configs(values):
+    import fcntl
+
     CONFIG.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lines = CONFIG.read_text().splitlines() if CONFIG.exists() else []
-    lines = [line for line in lines if not line.startswith(key + "=")]
-    lines.append(f"{key}={value}")
-    temp = CONFIG.with_suffix(".tmp")
-    temp.write_text("\n".join(lines) + "\n")
-    temp.chmod(0o600)
-    temp.replace(CONFIG)
+    with CONFIG.with_name("config.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lines = CONFIG.read_text().splitlines() if CONFIG.exists() else []
+        lines = [line for line in lines if line.lstrip().partition("=")[0] not in values]
+        lines.extend(f"{key}={value}" for key, value in values.items())
+        write_atomic(CONFIG, "\n".join(lines) + "\n")
+
+
+def set_config(key, value):
+    set_configs({key: value})
 
 
 def ctl(*args, check=False):
@@ -59,12 +86,15 @@ def selected():
     cfg = config()
     if cfg.get("TRACKING", "1") == "0":
         return ()
+    input_enabled = (cfg.get("HANDS_INTERACTION_MODE") in INTERACTION_MODES or
+                     cfg.get("GESTURE_INPUT", "0") == "1" or cfg.get("HANDS_TOUCH", "0") == "1" or
+                     cfg.get("HANDS_TWO_FIST_MENU", "0") == "1")
     return (UNITS[:2] + ((UNITS[2],) if cfg.get("RENDER", "1") != "0" else ()) +
-            ((UNITS[3],) if cfg.get("GESTURE_INPUT", "0") == "1" or cfg.get("HANDS_TOUCH", "0") == "1" else ()))
+            ((UNITS[3],) if input_enabled else ()))
 
 
 def tracker_args():
-    preset = config().get("PERFORMANCE", "balanced")
+    preset = config().get("PERFORMANCE", "quality")
     debug = config().get("DEBUG", "0") == "1"
     status = ("--status", "10" if debug else "60")
     gesture = ("--gesture-log",) if debug else ()
@@ -78,15 +108,213 @@ def tracker_args():
 
 
 def sync_enabled():
-    wanted = selected() if config().get("AUTO_START", "1") != "0" else ()
+    cfg = config()
+    wanted = list(selected()) if cfg.get("AUTO_START", "1") != "0" else []
+    if wanted and cfg.get("AUTO_RECOVER", "1") != "0":
+        wanted.append(WATCHDOG_UNIT)
+    if cfg.get("PAUSE_IN_GAMES", "0") == "1":
+        wanted.append(GAME_MONITOR_UNIT)
     # Dashboard remains available even when tracking/autostart is switched off.
-    for unit in (*UNITS, DASHBOARD_UNIT, WATCHDOG_UNIT, GAME_MONITOR_UNIT):
-        use_watchdog = unit == WATCHDOG_UNIT and config().get("AUTO_RECOVER", "1") != "0"
-        use_monitor = unit == GAME_MONITOR_UNIT and config().get("PAUSE_IN_GAMES", "0") == "1"
-        cmd = "enable" if (unit == DASHBOARD_UNIT or use_monitor or (use_watchdog and bool(wanted)) or unit in wanted) else "disable"
-        result = ctl(cmd, unit)
-        if result.returncode:
-            raise RuntimeError(result.stderr.strip() or f"systemctl {cmd} {unit} failed")
+    wanted.append(DASHBOARD_UNIT)
+    unwanted = tuple(unit for unit in (*UNITS, WATCHDOG_UNIT, GAME_MONITOR_UNIT) if unit not in wanted)
+    ctl("enable", *wanted, check=True)
+    if unwanted:
+        ctl("disable", *unwanted, check=True)
+
+
+def sync_unit_enabled(unit, wanted):
+    if enabled(unit) != wanted:
+        ctl("enable" if wanted else "disable", unit, check=True)
+
+
+def sync_input_service():
+    unit = UNITS[3]
+    wanted = unit in selected()
+    auto = config().get("AUTO_START", "1") != "0"
+    sync_unit_enabled(unit, wanted and auto)
+    if not wanted:
+        ctl("stop", unit, check=True)
+    elif auto and not GAME_PAUSE.exists() and not active(unit) and active("steamvr.service"):
+        ctl("start", unit, check=True)
+
+
+def advanced_options():
+    defaults = read_config(ROOT / "config/default.conf")
+    options = {}
+    for line in (ROOT / "config/advanced-options.tsv").read_text().splitlines():
+        if line and not line.startswith("#"):
+            _, key, _, default, kind, services = line.split("\t")
+            options[key] = (defaults.get(key, default), kind, services.split(","))
+    return options
+
+
+def advanced_value(key, value, kind):
+    if len(value.encode()) > 512 or any(ord(ch) < 32 for ch in value):
+        raise RuntimeError(f"{key}: enter a single line of up to 512 bytes")
+    if "|" in kind and value not in kind.split("|"):
+        raise RuntimeError(f"{key}: choose one of {kind.replace('|', ', ')}")
+    if ":" in kind:
+        low, high = map(float, kind.split(":"))
+        decimal = re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", value)
+        valid = decimal and low <= float(value) <= high
+        if not valid:
+            raise RuntimeError(f"{key}: enter a number from {low:g} to {high:g}")
+    if kind == "cores" and not re.fullmatch(r"[0-7](?:,[0-7]){0,7}", value):
+        raise RuntimeError("Enter Steam Frame core numbers 0 to 7 separated by commas")
+    if kind == "directory" and value:
+        path = Path(value)
+        if not path.is_absolute() or not all((path / name).is_file() for name in
+                                            ("palm.ncnn.param", "palm.ncnn.bin", "hand.ncnn.param", "hand.ncnn.bin")):
+            raise RuntimeError("Enter the full path to a directory with palm and hand NCNN models")
+    if kind == "model" and value not in ("latest", "stock"):
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", value) or not (
+                ROOT / "hands/models/versions" / value / "hand.ncnn.bin").is_file():
+            raise RuntimeError("Enter latest, stock, or the name of an installed model version")
+    return value
+
+
+def advanced_assignments(values):
+    return {key: "'" + value.replace("'", "'\"'\"'") + "'" for key, value in values.items()}
+
+
+def wait_for_preview_reload():
+    # Leave headroom for systemd's own recovery attempts, including across panel sessions.
+    stamp = RUN / "advanced-reload"
+    now = time.monotonic()
+    try:
+        elapsed = now - float(stamp.read_text())
+    except (FileNotFoundError, ValueError):
+        elapsed = -1
+    if 0 <= elapsed < 3:
+        time.sleep(3 - elapsed)
+    write_atomic(stamp, str(time.monotonic()))
+
+
+def recover_rate_limited_units(services):
+    if GAME_PAUSE.exists() or config().get("AUTO_START", "1") == "0":
+        return ()
+    wanted = selected()
+    limited = tuple(unit for unit in services if unit in wanted and
+                    ctl("show", "--property=Result", "--value", unit).stdout.strip() == "start-limit-hit")
+    if limited:
+        ctl("reset-failed", *limited, check=True)
+        ctl("start", *limited, check=True)
+    return limited
+
+
+def refresh_advanced_services(changed, options):
+    impacts = {service for key in changed for service in options[key][2]} - {"-"}
+    if not impacts or not active("steamvr.service"):
+        return
+    services = tuple(unit for name, unit in zip(("camd", "track", "view"), UNITS) if name in impacts)
+    if "watchdog" not in impacts and (not services or GAME_PAUSE.exists()):
+        return
+    if "watchdog" in impacts:
+        recover = config().get("AUTO_RECOVER", "1") != "0"
+        wanted = config().get("AUTO_START", "1") != "0" and bool(selected())
+        ctl("start" if recover and wanted else "stop", WATCHDOG_UNIT, check=True)
+    if services and not GAME_PAUSE.exists():
+        wait_for_preview_reload()
+        if GAME_PAUSE.exists() or not active("steamvr.service"):
+            return
+        try:
+            ctl("try-restart", *services, check=True)
+        except subprocess.CalledProcessError:
+            recovered = recover_rate_limited_units(services)
+            if not recovered or any(not active(unit) for unit in services if unit in selected()):
+                raise
+        else:
+            # try-restart skips failed units, including an existing start-limit failure.
+            recover_rate_limited_units(services)
+
+
+def advanced_session():
+    """Preview config through a private dashboard connection. EOF discards the draft."""
+    import fcntl
+
+    options = advanced_options()
+    RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with (RUN / "advanced.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        preview = RUN / "advanced-preview"
+        draft = {}
+
+        def publish(values):
+            if values:
+                write_atomic(preview, "".join(f"{key}={value}\n" for key, value in advanced_assignments(values).items()))
+            else:
+                preview.unlink(missing_ok=True)
+
+        def apply(values):
+            nonlocal draft
+            changed = {key for key in draft.keys() | values.keys() if draft.get(key) != values.get(key)}
+            if not changed:
+                return
+            previous = draft
+            publish(values)
+            draft = values
+            try:
+                refresh_advanced_services(changed, options)
+            except (OSError, subprocess.CalledProcessError, RuntimeError):
+                publish(previous)
+                draft = previous
+                refresh_advanced_services(changed, options)
+                raise
+
+        def reply(value):
+            print(value.replace("\r", " ").replace("\n", " "), flush=True)
+
+        def terminate(_signal, _frame):
+            raise SystemExit(0)
+
+        signal.signal(signal.SIGTERM, terminate)
+        preview.unlink(missing_ok=True)
+        try:
+            reply("ok")
+            for line in sys.stdin:
+                command, *parts = line.rstrip("\n").split("\t")
+                try:
+                    if command == "preview" and parts and len(parts) % 2 == 0:
+                        saved = read_config(CONFIG)
+                        updated = dict(draft)
+                        for key, value in zip(parts[::2], parts[1::2]):
+                            if key not in options:
+                                raise RuntimeError("Unknown advanced option")
+                            default, kind, _ = options[key]
+                            if advanced_value(key, value, kind) == saved.get(key, default):
+                                updated.pop(key, None)
+                            else:
+                                updated[key] = value
+                        apply(updated)
+                    elif command == "reset":
+                        saved = read_config(CONFIG)
+                        apply({key: default for key, (default, _, _) in options.items()
+                               if saved.get(key, default) != default})
+                    elif command == "save":
+                        if draft:
+                            if "AUTO_RECOVER" in draft:
+                                cfg = config()
+                                was_enabled = enabled(WATCHDOG_UNIT)
+                                recover = cfg.get("AUTO_RECOVER") == "1" and bool(selected()) and cfg.get("AUTO_START", "1") != "0"
+                                ctl("enable" if recover else "disable", WATCHDOG_UNIT, check=True)
+                            try:
+                                set_configs(advanced_assignments(draft))
+                            except OSError:
+                                if "AUTO_RECOVER" in draft:
+                                    ctl("enable" if was_enabled else "disable", WATCHDOG_UNIT)
+                                raise
+                        publish({})
+                        draft = {}
+                    elif command == "cancel":
+                        apply({})
+                    else:
+                        raise RuntimeError("Unknown preview command")
+                    reply("ok")
+                except (OSError, subprocess.CalledProcessError, RuntimeError) as exc:
+                    reply("error\t" + (getattr(exc, "stderr", None) or str(exc)).strip()[:120])
+        finally:
+            publish({})
+            refresh_advanced_services(draft, options)
 
 
 def shared(path, magic, size):
@@ -158,8 +386,44 @@ def doctor():
         for needed in ("cap_sys_ptrace", "cap_perfmon", "cap_dac_read_search"):
             if needed not in cap:
                 issues.append(f"camera broker lacks {needed}")
+    runtime_libraries = [ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"]
+    backend = config().get("HANDS_BACKEND", "quest3")
+    if backend in ("auto", "quest3", "umetrack", "mediapipe"):
+        ume = ROOT / "hands/build/ume"
+        if not all((ume / name).is_file() for name in (
+            "libfh_ume.so", "models/palm_detection_lite.onnx", "models/hand_landmark_lite.onnx",
+        )):
+            issues.append("UmeFrame runtime or detector missing. Reinstall the FrameHands release.")
+        else:
+            runtime_libraries.append(ume / "libfh_ume.so")
+        if backend in ("quest3", "umetrack"):
+            directories = (Path.home() / ".cache/framehands/models/ume" / backend,
+                           Path.home() / ".local/share/frame-hand-tracking/models/umetrack")
+            if backend == "quest3":
+                required = (("hand_model.json", "fwdpe_1view_int8.onnx", "fwdpe_2view_int8.onnx"),
+                            ("hand_model.json", "fwdpe_1view.onnx", "fwdpe_2view.onnx"))
+            else:
+                required = tuple((name, "umetrack_1view_int8.onnx", "umetrack_2view_int8.onnx")
+                                 for name in ("umetrack_hand_model.json", "hand_model.json"))
+            if not any(all((folder / file).is_file() for file in files)
+                       for folder in directories for files in required):
+                issues.append(f"{backend} model files missing. See hands/README.md for the local model folder.")
+            cfg = config()
+            if cfg.get("HANDS_CAMERAS") == "color" or (cfg.get("HANDS_CAMERAS", "auto") == "auto"
+                                                       and cfg.get("HANDS_BRIGHT") == "color"):
+                issues.append("UmeFrame uses mono tracking cameras. Select Mono or set bright mode to All.")
+    if backend == "mercury":
+        mercury = ROOT / "hands/build/mercury/libfh_mercury.so"
+        verifier = ROOT / "hands/mercury/fetch-models.py"
+        if not mercury.is_file():
+            issues.append("Mercury library missing. Install a release with Mercury support.")
+        else:
+            runtime_libraries.append(mercury)
+        if verifier.is_file() and subprocess.run((sys.executable, str(verifier), "--check"),
+                                                 capture_output=True).returncode != 0:
+            issues.append("Mercury model files are missing or damaged. Rerun the FrameHands installer.")
     if shutil.which("ldd"):
-        for path in (ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"):
+        for path in runtime_libraries:
             if path.exists():
                 deps = subprocess.run(("ldd", str(path)), capture_output=True, text=True)
                 if "not found" in deps.stdout:
@@ -178,16 +442,67 @@ def doctor():
     return 1 if issues else 0
 
 
-def watchdog():
-    """Recover only our services after persistent low publish rates.
+def camera_activity():
+    """Read only the broker's per-camera publication counters."""
+    try:
+        with (RUN / "cam-ring").open("rb") as stream:
+            inode = os.fstat(stream.fileno()).st_ino
+            header = stream.read(64 + 8 * 160)
+        magic, version, size, count, _, _, pid, heartbeat = struct.unpack_from("<8sIIIIQqQ", header)
+        if (magic != b"FHRING01" or version != 1 or size != len(header) or not 1 <= count <= 8
+                or not 0 <= time.monotonic_ns() - heartbeat < 1_000_000_000):
+            return None
+        cameras = []
+        for i in range(count):
+            offset = 64 + i * 160
+            flags = struct.unpack_from("<I", header, offset + 128)[0]
+            if not flags & 1:
+                latest = struct.unpack_from("<Q", header, offset + 104)[0]
+                cameras.append((latest, not flags & 2))
+        return (inode, pid), cameras
+    except (OSError, struct.error):
+        return None
 
-    The tracker normally publishes at >=5 Hz with no hands; the sequence
-    number is monotonically incremented twice on every published set.
-    This runs separately because a blocked tracker cannot restart itself.
-    """
-    prev = None
-    bad = 0
-    last_recovery = 0.0
+
+class TrackingRecovery:
+    def __init__(self):
+        self.previous = None
+        self.slow = 0
+        self.last_restart = float("-inf")
+        self.restart_tracker_first = True
+
+    def observe(self, now, cameras, seq):
+        prev = self.previous
+        self.previous = (now, cameras, seq)
+        if prev is None or cameras is None or prev[1] is None or cameras[0] != prev[1][0]:
+            self.slow = 0
+            return ()
+        elapsed = now - prev[0]
+        # Idle colour cameras tick at 2 Hz even with the headset off. Mono
+        # cameras stop instead, so a trickle of new mono buffers also counts.
+        flowing = elapsed > 0 and any(current - before >= (1 if mono else 8 * elapsed)
+                                      for (current, mono), (before, _) in zip(cameras[1], prev[1][1]))
+        if not flowing or (seq is not None and prev[2] is not None and seq < prev[2]):
+            self.slow = 0
+            return ()
+        if seq is not None and prev[2] is not None and seq - prev[2] >= 8 * elapsed:
+            self.slow = 0
+            self.restart_tracker_first = True
+            return ()
+        self.slow += 1
+        cooldown = 90 if self.restart_tracker_first else 12
+        if self.slow < 3 or now - self.last_restart < cooldown:
+            return ()
+        units = (UNITS[1],) if self.restart_tracker_first else UNITS[:2]
+        self.restart_tracker_first = False if len(units) == 1 else True
+        self.last_restart = now
+        self.slow = 0
+        self.previous = None
+        return units
+
+
+def watchdog():
+    recovery = TrackingRecovery()
     while True:
         time.sleep(2)
         cfg = config()
@@ -195,44 +510,34 @@ def watchdog():
                 or not selected() or not active("steamvr.service")
                 or not active("framehands-track.service") or not active("framehands-camd.service")
                 or (RUN / "park").exists() or GAME_PAUSE.exists()):
-            prev, bad = None, 0
+            recovery.previous, recovery.slow = None, 0
             continue
         data = shared(RUN / "hands", b"FHHANDS1", 64)
         seq = struct.unpack_from("<Q", data, 16)[0] if data else None
-        if seq is None:
-            bad += 1
-        elif prev is not None:
-            rate = ((seq - prev) // 2) / 2 if seq >= prev else 0
-            bad = bad + 1 if rate < 2.0 else 0
-        prev = seq
-        if bad < 3 or time.monotonic() - last_recovery < 90:
+        units = recovery.observe(time.monotonic(), camera_activity(), seq)
+        if not units:
             continue
-        # Never touch SteamVR, XRService, files, or other applications.
-        print("framehands watchdog: under 2 published sets/s for >=6s; restarting FrameHands services", flush=True)
-        last_recovery = time.monotonic()
-        bad, prev = 0, None
-        stopped = ctl("stop", *reversed(UNITS))
-        if stopped.returncode:
-            print("framehands watchdog: stop failed:", stopped.stderr.strip(), flush=True)
-            continue
-        started = ctl("start", *selected())
-        if started.returncode:
-            print("framehands watchdog: start failed:", started.stderr.strip(), flush=True)
+        print("framehands watchdog: cameras are delivering frames but tracking is slow. Restarting "
+              + ", ".join(units), flush=True)
+        result = ctl("restart", *units)
+        if result.returncode:
+            print("framehands watchdog: restart failed:", result.stderr.strip(), flush=True)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="framehands")
     parser.add_argument("command", choices=("start", "stop", "restart", "status", "enable", "disable",
-                                            "gestures", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
-    parser.add_argument("value", nargs="?", help="smoothness 0..100 or colour preset")
+                                            "gestures", "two-fist-menu", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "gaze-source", "advanced-session", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "hand-model", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
+    parser.add_argument("value", nargs="?", help="value for commands such as interaction-mode, hand-model, or update-channel")
     args = parser.parse_args(argv)
     cmd = args.command
     try:
         if cmd == "run-camd":
-            if config().get("DEBUG", "0") == "1":
+            debug = config().get("DEBUG", "0") == "1"
+            if debug:
                 os.environ["FH_CAMD_DEBUG"] = "1"
             binary = str(ROOT / "hands/build/fh-camd")
-            os.execv(binary, (binary, "--status", "10" if config().get("DEBUG", "0") == "1" else "60"))
+            os.execv(binary, (binary, "--status", "10" if debug else "60", "--color-fps", "60"))
         elif cmd == "run-tracker":
             os.execv(str(ROOT / "hands/build/fh-hands"), (str(ROOT / "hands/build/fh-hands"), *tracker_args()))
         elif cmd == "run-view":
@@ -264,7 +569,7 @@ def main(argv=None):
         elif cmd in ("games-on", "games-off"):
             on = cmd == "games-on"
             set_config("PAUSE_IN_GAMES", "1" if on else "0")
-            sync_enabled()
+            sync_unit_enabled(GAME_MONITOR_UNIT, on)
             if on and active("steamvr.service"):
                 ctl("start", GAME_MONITOR_UNIT, check=True)
             if not on:
@@ -273,23 +578,43 @@ def main(argv=None):
                 if config().get("AUTO_START", "1") != "0" and active("steamvr.service") and selected():
                     ctl("start", *selected(), check=True)
             print("Pause during games:", "on" if on else "off")
-        elif cmd in ("touch-on", "touch-off"):
-            set_config("HANDS_TOUCH", "1" if cmd == "touch-on" else "0")
-            # Direct touch runs in fh-input. Enable/start it when this option is
-            # selected, and release it when neither touch nor gestures needs it.
-            sync_enabled()
-            if UNITS[3] not in selected():
-                ctl("stop", UNITS[3], check=True)
-            elif config().get("AUTO_START", "1") != "0" and active("steamvr.service") and not GAME_PAUSE.exists():
-                ctl("start", UNITS[3], check=True)
-            print("Direct touch:", "on" if cmd == "touch-on" else "off")
+        elif cmd in ("interaction-mode", "touch-on", "touch-off"):
+            if cmd == "interaction-mode":
+                if args.value not in INTERACTION_MODES:
+                    raise RuntimeError("usage: framehands interaction-mode aim|touch|gaze")
+                set_config("HANDS_INTERACTION_MODE", args.value)
+            else:
+                touch_on = cmd == "touch-on"
+                if config().get("HANDS_INTERACTION_MODE") in INTERACTION_MODES:
+                    set_config("HANDS_INTERACTION_MODE", "touch" if touch_on else "aim")
+                else:
+                    set_config("HANDS_TOUCH", "1" if touch_on else "0")
+            sync_input_service()
+            if cmd == "interaction-mode":
+                print("Interaction mode:", args.value)
+            else:
+                print("Direct touch:", "on" if touch_on else "off")
+        elif cmd == "gaze-source":
+            if args.value not in ("eyes", "head"):
+                raise RuntimeError("usage: framehands gaze-source eyes|head")
+            set_config("HANDS_GAZE_SOURCE", args.value)
+        elif cmd == "advanced-session":
+            return advanced_session()
+        elif cmd == "two-fist-menu":
+            if args.value not in ("on", "off"):
+                raise RuntimeError("usage: framehands two-fist-menu on|off")
+            set_config("HANDS_TWO_FIST_MENU", "1" if args.value == "on" else "0")
+            sync_input_service()
+            print("Two-fist SteamVR menu:", args.value)
         elif cmd in ("visuals-on", "visuals-off"):
             on = cmd == "visuals-on"
             set_config("RENDER", "1" if on else "0")
-            sync_enabled()
+            auto = config().get("AUTO_START", "1") != "0"
+            wanted = UNITS[2] in selected() and auto
+            sync_unit_enabled(UNITS[2], wanted)
             if not on:
                 ctl("stop", UNITS[2], check=True)
-            elif config().get("AUTO_START", "1") != "0" and UNITS[2] in selected() and active("steamvr.service") and not GAME_PAUSE.exists():
+            elif wanted and not GAME_PAUSE.exists() and active("steamvr.service"):
                 ctl("start", UNITS[2], check=True)
             print("Hand visuals:", "on" if on else "off")
         elif cmd == "smoothness":
@@ -303,6 +628,12 @@ def main(argv=None):
                 raise RuntimeError("usage: framehands colour " + "|".join(colours))
             set_config("HANDS_VIEW_COLOUR", args.value)
             print("Hand colour:", args.value)
+        elif cmd == "hand-model":
+            models = [line.split("\t", 1)[0] for line in (ROOT / "config/hand-models.tsv").read_text().splitlines() if line]
+            if args.value not in models:
+                raise RuntimeError("usage: framehands hand-model " + "|".join(models))
+            set_config("HANDS_VIEW_MODEL", args.value)
+            print("Hand model:", args.value)
         elif cmd == "update-channel":
             if args.value not in ("stable", "dev"):
                 raise RuntimeError("usage: framehands update-channel stable|dev")

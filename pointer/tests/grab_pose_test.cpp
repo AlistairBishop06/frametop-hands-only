@@ -1,4 +1,5 @@
-#include "../helper/pointer_aim.h"
+#include "../helper/gaze_pointer.h"
+#include "../helper/gesture_rules.h"
 
 #include <cassert>
 #include <iostream>
@@ -215,11 +216,215 @@ static void CheckGrabReacquisition() {
     assert(RotationDistance(grab.Pose().rotation, Roll(0.56) * Pitch(0.56)) < 0.025);
 }
 
+static void CheckGaze() {
+    const auto first = HeadGazeRay({0, 1.6, 0}, {0, 0, -1}).value();
+    const auto moved = HeadGazeRay({0.02, 1.6, 0}, {0.4, 0, -0.8}).value();
+    assert(!HeadGazeRay({}, {}));
+    assert(Length(Rotate(AimRotation(moved.direction), {0, 0, -1}) - moved.direction) < 1e-8);
+    const V hit = moved.origin + moved.direction * 0.9;
+    const auto depth = GazeCursorDepth(moved, hit);
+    assert(depth && std::abs(*depth - 0.9) < 1e-8);
+    assert(!GazeCursorDepth(moved, hit + V{0, 0.02, 0}));
+    assert(!GazeCursorDepth(moved, moved.origin - moved.direction * 0.9));
+    assert(!GazeCursorDepth(moved, hit, 0.895));
+    const GazeDepth exact{*depth, GazeSurface::Compositor};
+    const auto shortened = GazeScreenRay(moved, exact);
+    // Moving the beam origin leaves the hit position and direction intact.
+    assert(Length(shortened.origin + shortened.direction * 0.023 - hit) < 1e-8);
+    const auto offScreen = GazeScreenRay(moved, std::nullopt);
+    assert(Length(offScreen.origin + offScreen.direction * 0.35 - hit) < 1e-8);
+    assert(Dot(offScreen.origin - moved.origin, moved.direction) > 0.5);
+    const auto close = GazeScreenRay(moved, GazeDepth{0.015, GazeSurface::Panel});
+    assert(Length(close.origin + close.direction * 0.0075 - (moved.origin + moved.direction * 0.015)) < 1e-8);
+
+    const auto chrome = GazePlaneDepth(first, {0.1, 1.6, -1.15}, {0, 0, 1}, 0.5);
+    assert(chrome && std::abs(*chrome - 1.15) < 1e-8);
+    assert(!GazePlaneDepth(first, {0.6, 1.6, -1.15}, {0, 0, 1}, 0.5));
+    assert(!GazePlaneDepth(first, {0, 1.6, -1.15}, {0, 0, -1}, 0.5));
+    const auto overChrome = GazeScreenRay(first, GazeDepth{*chrome, GazeSurface::Chrome});
+    assert(std::abs(Dot(overChrome.origin - first.origin, first.direction) - 1.01) < 1e-8);
+    GazeDepthHold history;
+    constexpr int64_t start = 1'000'000'000;
+    history.Step(first, GazeDepth{1.15, GazeSurface::Panel}, start);
+    const auto momentaryMiss = history.Step(first, std::nullopt, start + 100'000'000);
+    assert(momentaryMiss && momentaryMiss->surface == GazeSurface::Recent && std::abs(momentaryMiss->metres - 1.15) < 1e-8);
+    assert(!history.Step(moved, std::nullopt, start + 110'000'000));
+    assert(!history.Step(first, std::nullopt, start + 300'000'000));
+    GazeClick gaze;
+    GazeHand hands[2]{};
+    int64_t now = 1'000'000'000;
+
+    // Hover follows the head before any hand is available.
+    auto result = gaze.Step(first, first, hands, false, now);
+    assert(!AimMoved(first, result.ray) && result.button == GazeButton::None);
+    // A quick pinch can start and finish between polls. Queue the click on
+    // the displayed target while SteamVR is still claiming the cursor.
+    now += 11'000'000;
+    hands[1] = {1, 12, now, true, false};
+    result = gaze.Step(moved, moved, hands, false, now);
+    assert(!AimMoved(first, result.ray) && result.button == GazeButton::None);
+    now += 33'000'000;
+    result = gaze.Step(moved, moved, hands, true, now);
+    assert(!AimMoved(first, result.ray) && result.button == GazeButton::Down);
+    result = gaze.Step(moved, moved, hands, true, now + 33'000'000);
+    assert(gaze.Pressed() && result.button == GazeButton::None);
+    now += 55'000'000;
+    result = gaze.Step(moved, moved, hands, true, now);
+    assert(!gaze.Pressed() && !AimMoved(first, result.ray) && result.button == GazeButton::Up);
+    now += 60'000'000;
+    result = gaze.Step(moved, moved, hands, true, now);
+    assert(!AimMoved(moved, result.ray) && result.button == GazeButton::None);
+
+    // An old or already-held pinch cannot click when gaze takes control.
+    gaze.Reset();
+    hands[0] = {9, 10, now, true, true};
+    assert(gaze.Step(moved, moved, hands, true, now).button == GazeButton::None);
+    hands[1] = {2, 12, now - 500'000'000, true, true};
+    assert(gaze.Step(moved, moved, hands, true, now + 12'000'000).button == GazeButton::None);
+    // Either hand can click. Losing the pressed hand releases the button.
+    now += 24'000'000;
+    hands[0] = {10, 10, now, true, true};
+    assert(gaze.Step(moved, moved, hands, true, now).button == GazeButton::Down);
+    hands[0].eligible = false;
+    hands[0].pinching = false;
+    assert(gaze.Step(first, first, hands, true, now + 60'000'000).button == GazeButton::Up);
+}
+
+static void CheckEyeAim() {
+    const AimRay head{{0, 1.6, 0}, {0, 0, -1}};
+    const AimRay turned = HeadGazeRay({0.10, 1.6, 0}, {0.3, 0, -1}).value();
+    const V origin{0.02, 1.6, 0};
+    const auto eye = EyeGazeRay(head, origin, {0.30, 1.7, -1.0});
+    const auto jitter = EyeGazeRay(head, origin, {0.31, 1.7, -1.0});
+    assert(eye && jitter);
+    assert(!EyeGazeRay(head, {10, 0, 0}, {10, 0, -1}));
+    assert(!EyeGazeRay(head, origin, origin));
+    assert(!EyeGazeRay(head, origin, {0, 1.6, 1.0}));
+    GazeAim aim;
+    constexpr int64_t base = 1'000'000'000;
+    const auto step = [&](int ms, const std::optional<AimRay> &sample, AimRay inHead) {
+        return aim.Step(inHead, sample, base + ms * 1'000'000ll);
+    };
+    assert(!AimMoved(head, step(0, std::nullopt, head)));
+    step(10, eye, head);
+    step(40, eye, head);
+    assert(!aim.UsingEyes());
+    assert(!AimMoved(*eye, step(70, eye, head)) && aim.UsingEyes());
+    const auto filtered = step(82, jitter, head);
+    assert(Length(filtered.direction - eye->direction) < Length(jitter->direction - eye->direction));
+    assert(!AimMoved(filtered, step(215, std::nullopt, turned)) && aim.UsingEyes());
+    assert(!AimMoved(turned, step(263, std::nullopt, turned)) && !aim.UsingEyes());
+    step(270, eye, head);
+    step(300, std::nullopt, head);
+    assert(!AimMoved(head, step(340, eye, head)) && !aim.UsingEyes());
+    step(370, eye, head);
+    assert(!AimMoved(*eye, step(400, eye, head)) && aim.UsingEyes());
+    aim.Reset();
+    assert(!AimMoved(head, step(410, std::nullopt, head)) && !aim.UsingEyes());
+}
+
+static void CheckGazeDrag(bool outsideDashboard) {
+    const AimRay start{{0, 1.6, 0}, {0, 0, -1}};
+    const AimRay turned = HeadGazeRay({0.10, 1.6, 0}, {0.3, 0, -1}).value();
+    const AimRay afterRelease = HeadGazeRay({-0.10, 1.6, 0}, {-0.3, 0, -1}).value();
+    const AimRay eye = EyeGazeRay(start, {0.02, 1.6, 0}, {0.30, 1.65, -1.0}).value();
+    const AimRay glance = EyeGazeRay(start, {0.02, 1.6, 0}, {-0.35, 1.6, -1.0}).value();
+    GazeClick gaze;
+    GazeHand hands[2]{};
+    constexpr int64_t base = 1'000'000'000;
+    const auto step = [&](int ms, AimRay ray, bool lockReady = true, std::optional<AimRay> aim = std::nullopt) {
+        const int64_t now = base + ms * 1'000'000ll;
+        hands[0].captureNs = now;
+        return gaze.Step(aim.value_or(ray), ray, hands, true, now, outsideDashboard, lockReady);
+    };
+    assert(step(0, start, true, eye).button == GazeButton::None);
+    hands[0] = {1, 5, 0, true, true};
+    if (outsideDashboard) {
+        const auto waiting = step(10, start, false);
+        assert(waiting.lockMouse && waiting.button == GazeButton::None);
+    }
+    const auto down = step(45, start);
+    assert(down.button == GazeButton::Down && down.lockMouse == outsideDashboard);
+    assert(!AimMoved(eye, down.deviceRay));
+    assert(!AimMoved(eye, step(75, start, true, glance).deviceRay));
+    assert(!AimMoved(eye, step(105, start, true, glance).deviceRay));
+    assert(!AimMoved(eye, step(120, turned, true, glance).deviceRay));
+
+    // Looking away from the hand during a grab must not release it.
+    hands[0].eligible = false;
+    const auto moving = step(145, turned, true, glance);
+    const auto expected = FollowHead(eye, start, turned);
+    assert(moving.button == GazeButton::None && AimMoved(eye, moving.deviceRay));
+    assert(AimMoved(moving.deviceRay, expected));
+    const auto placed = step(190, turned, true, glance);
+    assert(!AimMoved(expected, placed.deviceRay) && AimMoved(turned, placed.deviceRay));
+    hands[0].pinching = false;
+    const auto up = step(205, afterRelease);
+    assert(up.button == GazeButton::Up && up.lockMouse == outsideDashboard);
+    assert(!AimMoved(placed.deviceRay, up.deviceRay));
+    // The laser can resume aiming while SteamVR reads the last drag pose.
+    const auto settled = step(345, afterRelease);
+    assert(!settled.lockMouse && !AimMoved(afterRelease, settled.ray));
+    assert(!AimMoved(placed.deviceRay, settled.deviceRay));
+
+    // A new pinch during the final pose hold is queued. Its aim cannot
+    // overwrite the raw pose SteamVR is still using to place the window.
+    hands[0] = {2, 5, 0, true, true};
+    const auto queued = step(365, afterRelease);
+    assert(queued.button == GazeButton::None && !AimMoved(placed.deviceRay, queued.deviceRay));
+    assert(step(455, afterRelease, false).button ==
+           (outsideDashboard ? GazeButton::None : GazeButton::Down));
+    if (outsideDashboard) assert(step(490, afterRelease).button == GazeButton::Down);
+}
+
+static void CheckTwoFistMenu() {
+    TwoFistMenuGesture menu;
+    constexpr int64_t base = 1'000'000'000;
+    const auto step = [&](int ms, bool left, bool right, uint32_t rightId = 2) {
+        const int64_t capture = base + ms * 1'000'000ll;
+        return menu.Step(capture, capture, 1, rightId, left, right, true);
+    };
+    // Fists already closed at startup, a single fist, and a quick squeeze
+    // cannot toggle the menu.
+    assert(!step(0, true, true));
+    assert(!step(80, false, false));
+    assert(!step(160, true, false));
+    assert(!step(220, true, true));
+    assert(!step(290, false, false));
+    assert(!step(350, true, true));
+    assert(!menu.Step(base + 350'000'000, base + 750'000'000, 1, 2, true, true, true));
+    assert(!step(760, true, true));
+    assert(!step(860, true, true));
+    assert(!step(960, true, true));
+    assert(step(1060, true, true));
+    assert(!step(1160, true, true));
+    assert(!step(1260, false, true));
+    assert(!step(1360, true, true));
+    assert(!step(1460, true, true));
+    assert(!step(1560, true, true));
+    assert(!step(1660, true, true));
+
+    // Releasing both hands enables the next toggle. Reassigning a hand
+    // partway through the hold restarts the timer.
+    assert(!step(1760, false, false));
+    assert(!step(1860, true, true));
+    assert(!step(1960, true, true));
+    assert(!step(2060, true, true, 3));
+    assert(!step(2160, true, true, 3));
+    assert(!step(2260, true, true, 3));
+    assert(step(2360, true, true, 3));
+}
+
 int main() {
     CheckAim();
     CheckGrabJitter(3);  // 30 Hz cameras
     CheckGrabJitter(6);  // 15 Hz cameras
     CheckGrab();
     CheckGrabReacquisition();
-    std::cout << "Pointer aim, window jitter, reacquisition, deliberate turns, and release checks passed\n";
+    CheckGaze();
+    CheckEyeAim();
+    CheckGazeDrag(false);
+    CheckGazeDrag(true);
+    CheckTwoFistMenu();
+    std::cout << "Pointer aim, window grabs, gaze, and two-fist menu checks passed\n";
 }

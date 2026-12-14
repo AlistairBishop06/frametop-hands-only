@@ -1,5 +1,8 @@
 #include "skeleton.h"
 
+#include <istream>
+#include <ostream>
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -335,6 +338,48 @@ double Calibration::settled() const {
     return double(least) / kSettle;
 }
 
+double Calibration::progress() const {
+    int total = 0;
+    for (int samples : n_) total += std::min(samples, kSettle);
+    return double(total) / (kSettle * kQuantities);
+}
+
+void GuidedCapture::add(const V3 local[21], const bool ok[21], const bool open[5], V3 view) {
+    if (!ok[0] || !ok[5] || !ok[9] || !ok[17] || norm(view) < 0.05) return;
+    const V3 facing = unit(view);
+    if (!turning()) {
+        reference_ = reference_ + facing;
+    } else if (turned_frames_ < 12) {
+        if (dot(facing, unit(reference_)) > 0.95106) return;
+        ++turned_frames_;
+    }
+    // Once a second angle is represented, either angle can supply a bone
+    // that was hidden in the other view.
+    samples.add(local, ok, open);
+}
+
+bool Calibration::load(std::istream &in) {
+    Calibration saved;
+    for (int k = 0; k < kQuantities; ++k) {
+        double value = 0;
+        if (!(in >> value) || !std::isfinite(value) ||
+            (k < 15 ? std::abs(value) > 0.17 : value < 0.003 || value > 0.10)) return false;
+        saved.est_[k] = value;
+        saved.n_[k] = kSettle;
+    }
+    for (int k = 0; k < 15; k += 3) {
+        const double length = norm({saved.est_[k], saved.est_[k + 1], saved.est_[k + 2]});
+        if (length < 0.012 || length > 0.17) return false;
+    }
+    *this = saved;
+    return true;
+}
+
+void Calibration::save(std::ostream &out) const {
+    for (double value : est_) out << value << ' ';
+    out << '\n';
+}
+
 // ---------------------------------------------------------------------------- skeleton
 
 Shape Skeleton::canonical(double scale) {
@@ -588,11 +633,45 @@ V3 Skeleton::elbow(V3 wrist, V3 mid_knuckle, int side, double forearm, V3 up) {
     return wrist + dir * F;
 }
 
+void Skeleton::observe(Fit &f, const V3 pts[21], int side, double residual, int64_t t_ns) const {
+    Rot palm;
+    if (!measured_frame(pts, side, palm)) {
+        f.valid = false;
+        return;
+    }
+    f.frames[0] = palm;
+    const double palm_len = norm(pts[9] - pts[0]);
+    const double scale = palm_len / 0.0815;
+    for (int j = 0; j < 21; ++j) {
+        f.pts[j] = pts[j];
+        f.radius[j] = scale * (j == 0 ? 0.020 : j % 4 == 1 ? 0.012 : j <= 4 ? 0.0095 : 0.0085);
+        if (j == 0) continue;
+        const int parent = j % 4 == 1 ? 0 : j - 1;
+        f.len[j - 1] = norm(pts[j] - pts[parent]);
+        if (j % 4 == 0) {
+            f.frames[j] = f.frames[j - 1];
+            continue;
+        }
+        const V3 z = unit(pts[j] - pts[j + 1]);
+        V3 x = cross(palm.col(1), z);
+        if (norm(x) < 0.1) x = cross(palm.col(2), z);
+        x = unit(x);
+        f.frames[j] = norm(x) > 0 ? from_cols(x, cross(z, x), z) : palm;
+    }
+    f.elbow = elbow(pts[0], pts[9], side, p_.forearm_ratio * palm_len, up_);
+    f.settled = cal_[side > 0].settled();
+    f.rms = residual;
+    f.side = side;
+    f.ns = t_ns;
+    f.flipped = false;
+    f.native = f.valid = true;
+}
+
 void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, int nviews, double residual,
                       const double *res_pt, V3 eye, double scale, int64_t t_ns) {
     const auto t0 = std::chrono::steady_clock::now();
-    const bool continuing = f.valid && t_ns > f.ns && t_ns - f.ns < 300'000'000;
-    f.valid = false;
+    const bool continuing = f.valid && !f.native && t_ns > f.ns && t_ns - f.ns < 300'000'000;
+    f.valid = f.native = false;
     if (nviews <= 0) return;
     const int model_side = right ? 1 : -1;
     double sl[21], sd[21];
@@ -665,7 +744,8 @@ void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, 
     f.flipped = side != model_side;
 
     // learn the bone lengths from clean stereo frames, in the hand's own palm frame
-    if (nviews >= 2 && residual >= 0 && residual <= 0.004 && side == model_side && std::fabs(right_score - 0.5) > 0.3) {
+    if (nviews >= 2 && residual >= 0 && residual <= 0.004 &&
+        side == model_side && std::fabs(right_score - 0.5) > 0.3) {
         bool pt_ok[21];
         for (int i = 0; i < 21; ++i) pt_ok[i] = !res_pt || (res_pt[i] >= 0 && res_pt[i] <= 0.004);
         Rot M;
@@ -673,15 +753,18 @@ void Skeleton::update(Fit &f, const V3 pts[21], bool right, double right_score, 
             V3 local[21];
             const Rot Mt = M.t();
             for (int i = 0; i < 21; ++i) local[i] = mirror(Mt * (pts[i] - pts[0]), side);
-            bool ok[5];
+            bool ok[5], open[5];
             for (int c = 0; c < 5; ++c) {
                 const int b = kChainBase[c];
                 // bent fingers hide their own joints from the cameras: only fairly straight ones
                 const double bend = angle(local[b + 1] - local[b], local[b + 2] - local[b + 1]) +
                                     angle(local[b + 2] - local[b + 1], local[b + 3] - local[b + 2]);
                 ok[c] = bend < 90 * D;
+                open[c] = bend < (c == 0 ? 90 : 55) * D;
             }
-            cal_[side > 0].add(local, pt_ok, ok);
+            if (!fixed_calibration_[side > 0]) cal_[side > 0].add(local, pt_ok, ok);
+            if (capture_ && side == capture_side_ && std::count(open, open + 5, true) >= 3)
+                capture_->add(local, pt_ok, open, Mt * (eye - pts[0]));
         }
     }
 

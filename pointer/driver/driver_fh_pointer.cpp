@@ -2,6 +2,7 @@
 // The helper supplies raw-space pose and trigger via @framehands_pointer.
 // Hidden devices hint OptOut, and the command watchdog releases input if the helper stops.
 #include "../../config/ftsock.h"
+#include "../../config/hand_calibration.h"
 #include "../helper/pointer_rotation.h"
 
 #include <openvr_driver.h>
@@ -147,12 +148,13 @@ public:
         if (objectId_ == k_unTrackedDeviceIndexInvalid) return;
         TrackedDevicePose_t hmd{};
         VRServerDriverHost()->GetRawTrackedDevicePoses(0.f, &hmd, 1);
+        struct stat markerInfo{};
+        const bool paused = stat(pauseMarker_.c_str(), &markerInfo) == 0 ||
+                            hand_calibration::InputPaused(calibrationRequest_, calibrationStatus_, hand_calibration::Now());
 
         State snapshot;
         {
             std::lock_guard<std::mutex> guard(state_->lock);
-            struct stat markerInfo{};
-            const bool paused = stat(pauseMarker_.c_str(), &markerInfo) == 0;
             if (paused || std::chrono::steady_clock::now() - state_->lastCommand > std::chrono::milliseconds(500)) {
                 state_->visible = false;
                 for (bool &button : state_->buttons) button = false;
@@ -242,6 +244,8 @@ public:
 private:
     State *state_;
     std::string pauseMarker_;
+    const std::filesystem::path calibrationRequest_ = hand_calibration::Runtime() / "hand-calibration-request";
+    const std::filesystem::path calibrationStatus_ = hand_calibration::Runtime() / "hand-calibration-status";
     uint32_t objectId_ = k_unTrackedDeviceIndexInvalid;
     PropertyContainerHandle_t container_ = k_ulInvalidPropertyContainer;
     int32_t role_ = TrackedControllerRole_RightHand;

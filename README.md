@@ -1,21 +1,26 @@
 # FrameHands
 
-FrameHands brings camera-based hand tracking to the Steam Frame. It tracks both hands using the headset's cameras and shows them in SteamVR. It is a standalone fork of [Frametop](https://github.com/DeeJanuz/frametop) and does not replace the normal SteamVR dashboard.
+FrameHands is a standalone fork of [Frametop](https://github.com/DeeJanuz/frametop) that adds camera-based hand tracking to SteamVR on the Steam Frame.
 
 ## Videos
 
 https://github.com/user-attachments/assets/c54dd16b-259a-4c39-ab1a-a1fc931f3f94
 
-
 https://github.com/user-attachments/assets/5018c196-aec9-4d24-bae9-d963316f9b3a
 
 ## What it does
 
-- Shows tracked 3D hands in SteamVR, with eight colour presets and adjustable smoothing.
-- Lets you point, pinch to click, drag, and optionally touch supported dashboard panels with your fingertips.
-- Adds wrist rotation to pinch drags so SteamVR can tilt a floating window from its grab handle.
-- Provides a FrameHands dashboard panel to control tracking, hand visuals, touch, and updates.
-- Can pause tracking while a local VR game is active. Detection of PC-streamed games is not yet reliable.
+- **Aim & Pinch** to click, drag, and tilt floating windows by turning your wrist.
+- **Direct Touch** to tap supported panels with your fingertip.
+- **Gaze Assisted** lets you choose eye tracking or headset-centre aim. Pinch to click and turn your head to move floating windows. Eye tracking falls back to head aim when needed.
+- **Gestures** includes an optional two-fist hold to open or close the SteamVR menu.
+- **Calibrate hands** saves a personal fit for each hand and pauses hand input during capture. Use a controller to continue or cancel.
+- **Tracking backend** defaults to Quest 3 with the Quality preset. Quest 3 and UmeTrack use [local model files](hands/README.md#use-quest-3-or-umetrack-models), with Mercury and Legacy available as fallbacks.
+- **Hand Visuals** offers a gallery of hand models, eight colours, adjustable smoothing, and a visibility toggle.
+- **Pause During VR Games** automatically pauses tracking in supported local VR games.
+- **Advanced Options** previews tracking, camera, visual, and diagnostic settings before you save them.
+
+Hand input is for SteamVR menus and panels.
 
 ## Install
 
@@ -27,7 +32,9 @@ cd frametop-hands-only
 ./install.sh
 ```
 
-Open **FrameHands** from the Steam Frame's **+ → Launch Application** menu. To update later, use **Check for Updates** in that panel.
+Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases. The dashboard shows a notice when a newer build is available.
+
+The first-run tutorial guides you through enabling tracking, calibrating both hands, and choosing your controls and hand appearance. Replay it under **Advanced Options → Other**.
 
 ## Uninstall
 
@@ -38,4 +45,4 @@ cd ~/frametop-hands-only
 ./uninstall.sh
 ```
 
-This removes the FrameHands app, launcher, services, and SteamVR registration while keeping your settings. To also remove saved settings and cached models, run `./uninstall.sh --config --models`; the script asks before deleting them. SteamVR and Frametop are unaffected.
+This removes the FrameHands app, launcher, services, and SteamVR registration while keeping your settings and hand calibration. To also remove those files and cached models, run `./uninstall.sh --config --models`; the script asks before deleting your settings. SteamVR and Frametop are unaffected.

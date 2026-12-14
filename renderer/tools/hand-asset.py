@@ -72,6 +72,11 @@ def mrtk2_names(side):
     m["pinky-finger-metacarpal"] = "WristPadding"
     return {k: (side + "_" + v if v else None) for k, v in m.items()}
 
+def openxr_names(side):
+    return suffixed(finger_names("Wrist_", ["Thumb_Metacarpal_", "Thumb_Proximal_", "Thumb_Distal_", "Thumb_Tip_"],
+                                 ["Index", "Middle", "Ring", "Little"],
+                                 ["{f}_Metacarpal_", "{f}_Proximal_", "{f}_Intermediate_", "{f}_Distal_", "{f}_Tip_"]), side)
+
 
 # name, folder under ASSETS, files (left, right; "mirror" for the other side's mirrored),
 # names(side letter "L"/"R") -> {WebXR joint: model node or None}, extra joints' weights.
@@ -94,16 +99,21 @@ MODELS = [
      {"thumb_metacarpal": "wrist", "index_metacarpal": "wrist", "ring_metacarpal": "wrist", "little_metacarpal": "wrist"}),
     # Godot XR Tools' hands (CC0), OpenXR's joints
     ("godot", "godot", ("left.glb", "right.glb"),
-     lambda s: suffixed(finger_names("Wrist_", ["Thumb_Metacarpal_", "Thumb_Proximal_", "Thumb_Distal_", "Thumb_Tip_"],
-                                     ["Index", "Middle", "Ring", "Little"],
-                                     ["{f}_Metacarpal_", "{f}_Proximal_", "{f}_Intermediate_", "{f}_Distal_", "{f}_Tip_"]), s),
-     {"Palm_{s}": "wrist"}),
+     openxr_names, {"Palm_{s}": "wrist"}),
     # MRTK2's rigged hand (MIT): three bones and an end per finger, no metacarpals but the
     # little finger's ("WristPadding")
     ("mrtk2", "mrtk2", ("left.glb", "right.glb"),
      lambda s: mrtk2_names(s),
      {}),
+    ("valve", "valve", ("left.glb", "right.glb"), openxr_names, {"Palm_{s}": "wrist"}),
+    ("ultraleap", "ultraleap", ("left.glb", "right.glb"), lambda s: webxr_names(), {}),
+    ("oculus", "oculus", ("left.glb", "right.glb"), lambda s: webxr_names(), {}),
+    ("sharpa", "sharpa", ("mirror", "right.glb"), lambda s: webxr_names(), {}),
+    ("fingerless", "", ("left.glb", "right.glb"), lambda s: webxr_names(), {}),
 ]
+
+# Runtime colour maps use RGBA8 square textures downscaled during model preparation.
+TEXTURE_SIZE = {"valve": 512, "sharpa": 2}
 
 def read_glb(path):
     data = open(path, "rb").read()
@@ -213,6 +223,7 @@ def convert(model, side):
     attrs = prim[0]["attributes"]
     pos, nrm = accessor(attrs["POSITION"]), accessor(attrs["NORMAL"])
     joints, weights = accessor(attrs["JOINTS_0"]), accessor(attrs["WEIGHTS_0"])
+    uv = accessor(attrs["TEXCOORD_0"]) if name in TEXTURE_SIZE else None
     idx = [i[0] for i in accessor(prim[0]["indices"])]
     if "JOINTS_1" in attrs or len(pos) > 65535 or len(idx) % 3:
         sys.exit(f"{path}: more than four joints a vertex, too many vertices, or not whole triangles")
@@ -233,12 +244,28 @@ def convert(model, side):
         nrm = [(-x, y, z) for x, y, z in nrm]
         bind = [[-p[0], p[1], p[2]] for p in bind]
         idx = [idx[k + d] for k in range(0, len(idx), 3) for d in (0, 2, 1)]
-    return pos, nrm, vj, vw, idx, bind
+    return pos, nrm, vj, vw, idx, bind, uv
+
+
+def glove_indices(joints, weights, indices):
+    # Expose fingertips while retaining the palm and the first finger segments.
+    covered_joints = {0, 1, 2, 5, 6, 10, 11, 15, 16, 20, 21}
+    coverage = [sum(weight for joint, weight in zip(js, ws) if joint in covered_joints) / (sum(ws) or 1)
+                for js, ws in zip(joints, weights)]
+    return [i for first in range(0, len(indices), 3)
+            if min(coverage[i] for i in indices[first:first + 3]) >= 0.40
+            for i in indices[first:first + 3]]
 
 
 def quantize(model, side):
     path = f"{model[0]} {'left' if side == 0 else 'right'}"
-    pos, nrm, joints, weights, idx, bind = convert(model, side)
+    pos, nrm, joints, weights, idx, bind, uv = convert(model, side)
+    if model[0] == "fingerless":
+        idx = glove_indices(joints, weights, idx)
+        used = sorted(set(idx))
+        index = {v: i for i, v in enumerate(used)}
+        idx = [index[v] for v in idx]
+        pos, nrm, joints, weights = ([values[v] for v in used] for values in (pos, nrm, joints, weights))
     qpos = []
     for p in pos:
         q = [round(c / POS_STEP) for c in p]
@@ -264,6 +291,7 @@ def quantize(model, side):
     if not 0.12 < length < 0.25:
         sys.exit(f"{path}: wrist to middle fingertip {length:.3f} m: not a hand in metres")
     return {"pos": qpos, "nrm": qnrm, "joints": qj, "weights": qw, "idx": idx,
+            "uv": [round(max(0, min(1, c)) * 65535) for p in uv for c in p] if uv else [],
             "bind": bind, "verts": len(pos), "tris": len(idx) // 3}
 
 
@@ -298,10 +326,12 @@ def header():
            "    const uint8_t *weights;   // verts x 4: their weights, out of 255 (they add up to 255)",
            "    const uint16_t *idx;      // tris x 3",
            "    float bind[kJoints][3];   // the joints in the bind pose, metres",
+           "    const uint16_t *uv;       // optional packed UVs, out of 65535",
            "};", "",
            "struct Model {",
            "    const char *name;   // HANDS_VIEW_MODEL",
            "    Hand hands[2];      // left, right",
+           "    int textureSize;    // side of the optional RGBA8 colour maps",
            "};", "",
            f"constexpr int kModels = {len(MODELS)};",
            "extern const Model kModel[kModels];", "",
@@ -321,9 +351,13 @@ def source():
             out += [array("int16_t", f"k{p}Pos", h["pos"]), array("int8_t", f"k{p}Nrm", h["nrm"]),
                     array("uint8_t", f"k{p}Joints", h["joints"]), array("uint8_t", f"k{p}Weights", h["weights"]),
                     array("uint16_t", f"k{p}Idx", h["idx"])]
+            uv = "nullptr"
+            if h["uv"]:
+                uv = f"k{p}Uv"
+                out.append(array("uint16_t", uv, h["uv"]))
             bind = ", ".join("{" + ", ".join(f"{c:.6f}f" for c in j) + "}" for j in h["bind"])
-            sides.append(f"{{{h['verts']}, {h['tris']}, k{p}Pos, k{p}Nrm, k{p}Joints, k{p}Weights, k{p}Idx, {{{bind}}}}}")
-        entries.append(f'    {{"{name}", {{{sides[0]},\n' + " " * 17 + f"{sides[1]}}}}},")
+            sides.append(f"{{{h['verts']}, {h['tris']}, k{p}Pos, k{p}Nrm, k{p}Joints, k{p}Weights, k{p}Idx, {{{bind}}}, {uv}}}")
+        entries.append(f'    {{"{name}", {{{sides[0]},\n' + " " * 17 + f"{sides[1]}}}, {TEXTURE_SIZE.get(name, 0)}}},")
     out += ["}  // namespace", "", "const Model kModel[kModels] = {"]
     out += entries
     out += ["};", "", "}  // namespace handasset", ""]

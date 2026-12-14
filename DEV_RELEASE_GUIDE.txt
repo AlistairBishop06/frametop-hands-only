@@ -44,7 +44,10 @@ dev.2. For later builds, increase the final number. A new stable release must
 have a version at least as high as its development builds. Once v0.2.3 is
 stable, start development of v0.2.4 with v0.2.4-dev.1.
 
-Pushing the tag runs the GitHub "ARM64 release" workflow. Wait for it to pass.
+Pushing dev or main starts the GitHub "ARM64 release" workflow and builds a
+tested package for that commit. If the branch build has passed, pushing a tag
+for the same commit reuses its package. If you tag earlier or the package
+has expired, the tag workflow builds from source. Wait for the tag run to pass.
 It creates a draft release. Open the repository's Releases page, check that
 framehands-aarch64.tar.gz and SHA256SUMS are attached, confirm that it is
 marked Pre-release, then publish it. Only published releases appear in the

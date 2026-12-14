@@ -12,6 +12,92 @@ struct Stamp {
     uint64_t frame = 0, capture = 0, dequeue = 0;
 };
 
+inline constexpr uint64_t kUmeSkewNs = 4'000'000;
+
+template<size_t Views, size_t Slots>
+std::array<Stamp, Views> latest_ume_set(const std::array<std::array<Stamp, Slots>, Views> &cameras,
+                                        uint64_t earliest) {
+    std::array<Stamp, Views> best{};
+    uint64_t newest = 0;
+    size_t coverage = 0;
+    for (const auto &camera : cameras) {
+        for (const auto &seed : camera) {
+            if (!seed.frame || seed.capture < earliest) continue;
+            if (seed.capture + kUmeSkewNs < newest) continue;
+            std::array<Stamp, Views> set{};
+            size_t count = 0;
+            for (size_t i = 0; i < Views; ++i) {
+                for (const auto &stamp : cameras[i]) {
+                    if (!stamp.frame || stamp.capture < seed.capture ||
+                        stamp.capture - seed.capture > kUmeSkewNs) continue;
+                    set[i] = stamp;
+                    ++count;
+                    break;
+                }
+            }
+            if (!coverage || seed.capture > newest + kUmeSkewNs || count > coverage ||
+                (count == coverage && seed.capture > newest)) {
+                best = set;
+                newest = seed.capture;
+                coverage = count;
+            }
+        }
+    }
+    return best;
+}
+
+inline uint64_t capture_time(uint64_t raw_capture, uint64_t dequeued, int64_t raw_offset) {
+    const int64_t mapped = int64_t(raw_capture) - raw_offset;
+    const int64_t age = int64_t(dequeued) - mapped;
+    // A fresh dequeue can carry a camera timestamp from a reset clock. Avoid
+    // passing that stamp to readers as a pose that is stale or in the future.
+    if (dequeued && (mapped <= 0 || age > 220'000'000 || age < -5'000'000)) return dequeued;
+    return uint64_t(std::max(int64_t{0}, mapped));
+}
+
+class PairRecovery {
+public:
+    // Called periodically with a newly matched pair's dequeue time, or zero.
+    // A broker heartbeat by itself does not tell us whether two cameras agree.
+    bool use_upper(uint64_t side, uint64_t upper, bool using_upper) {
+        const uint64_t report[]{side, upper};
+        for (int i = 0; i < 2; ++i) {
+            if (report[i] && report[i] > recent_[i]) {
+                recent_[i] = report[i];
+                good_[i] = std::min(5, good_[i] + 1);
+                missed_[i] = 0;
+            } else {
+                good_[i] = 0;
+                missed_[i] = std::min(3, missed_[i] + 1);
+            }
+        }
+        if (using_upper) return good_[0] < 5 && (missed_[1] < 3 || good_[0] < 2);
+        return missed_[0] >= 3 && good_[1] >= 2;
+    }
+
+private:
+    uint64_t recent_[2]{};
+    int good_[2]{}, missed_[2]{};
+};
+
+class PairPreference {
+public:
+    // Visibility probes are scheduled less often than pose updates. Only those
+    // probes can confirm or contradict a visibility vote.
+    bool choose_other(uint64_t capture, bool current_present, bool other_present,
+                      bool probed, bool better) {
+        if (capture < last_ || capture - last_ > 600'000'000) votes_ = 0;
+        if (!other_present || (current_present && !probed)) return false;
+        last_ = capture;
+        votes_ = !current_present || better ? std::min(2, votes_ + 1) : 0;
+        return votes_ == 2;
+    }
+
+private:
+    uint64_t last_ = 0;
+    int votes_ = 0;
+};
+
 // Choose the most recent complete pair within the stereo tolerance. Choosing
 // the smallest skew first can pick a frame several camera ticks behind.
 template<std::size_t N>

@@ -15,6 +15,7 @@
 #include "geom.h"
 
 #include <cstdint>
+#include <iosfwd>
 #include <vector>
 
 namespace skel {
@@ -54,7 +55,10 @@ public:
     // Estimates, blended with prior (a Shape) while few samples are in.
     Shape shape(const Shape &prior) const;
     double settled() const;   // 0..1: the least-sampled quantity's share of kSettle
+    double progress() const;  // 0..1: share of the total measurements collected
     int samples(int k) const { return n_[k]; }
+    bool load(std::istream &in);
+    void save(std::ostream &out) const;
 
 private:
     std::vector<float> buf_[kQuantities];
@@ -62,9 +66,21 @@ private:
     int n_[kQuantities]{};
 };
 
+class GuidedCapture {
+public:
+    void add(const V3 local[21], const bool ok[21], const bool open[5], V3 view);
+    bool turning() const { return samples.progress() >= 0.32; }
+    Calibration samples;
+
+private:
+    V3 reference_{};
+    int turned_frames_ = 0;
+};
+
 // Per hand, kept with the tracker's Hand.
 struct Fit {
     bool valid = false;       // fitted this frame
+    bool native = false;      // already fitted by the tracker; no FrameHands hinge angles
     int side = 1;             // +1 right, -1 left: the mirror the fit used
     int64_t ns = 0;           // last fit
     // this frame's fit, before filtering
@@ -112,9 +128,18 @@ public:
     // hand's size against the model's (Hand::scale).
     void update(Fit &f, const V3 pts[21], bool right, double right_score, int nviews, double residual,
                 const double *res_pt, V3 eye, double scale, int64_t t_ns);
+    void observe(Fit &f, const V3 pts[21], int side, double residual, int64_t t_ns) const;
     // The head's up direction, for the arm model (default: the head frame's +y).
     void set_up(V3 up) { up_ = unit(up); }
     const Calibration &calibration(int side) const { return cal_[side > 0]; }
+    void use_calibration(const Calibration &left, const Calibration &right) {
+        cal_[0] = left;
+        cal_[1] = right;
+        fixed_calibration_[0] = left.settled() == 1;
+        fixed_calibration_[1] = right.settled() == 1;
+    }
+    void capture_calibration(int side, GuidedCapture *sample) { capture_side_ = side; capture_ = sample; }
+    bool capturing_calibration() const { return capture_ != nullptr; }
     Shape shape(int side, double scale) const;   // the side's current estimate
     static Shape canonical(double scale);        // the model's average hand, times scale
     const Params &params() const { return p_; }
@@ -138,6 +163,9 @@ public:
 private:
     Params p_;
     Calibration cal_[2];   // left, right
+    bool fixed_calibration_[2]{};
+    int capture_side_ = 0;
+    GuidedCapture *capture_ = nullptr;
     V3 up_{0, 1, 0};
 };
 
