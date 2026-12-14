@@ -1379,8 +1379,10 @@ int main(int argc, char **argv) {
                 sides_changed = false;
             }
             sample_sides = checking && (calibrating || tmin >= next_acquisition_ns);
-            if (calibrating || sample_sides) acquire();
-            if (!ume->step(images, capture, mono_ns(), tracker.skeleton(), skeleton, hands,
+            const bool seed = tmin >= next_acquisition_ns && images.size() >= 2 &&
+                              ume->needs_stereo_acquisition(int64_t(capture));
+            if (calibrating || sample_sides || seed) acquire();
+            if (!ume->step(images, capture, mono_ns(), tracker.skeleton(), skeleton, acquired, hands,
                            flags ? &flag_views : nullptr)) {
                 std::fprintf(stderr, "UmeFrame unavailable while tracking. Using the legacy tracker.\n");
                 ume.reset();

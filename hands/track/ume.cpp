@@ -69,7 +69,7 @@ bool UmeTracker::open(const std::filesystem::path &runtime, const std::filesyste
     const auto open_ = reinterpret_cast<decltype(&fh_ume_open_v1)>(dlsym(library_, "fh_ume_open_v1"));
     close_ = reinterpret_cast<decltype(close_)>(dlsym(library_, "fh_ume_close"));
     reset_ = reinterpret_cast<decltype(reset_)>(dlsym(library_, "fh_ume_reset"));
-    step_ = reinterpret_cast<decltype(step_)>(dlsym(library_, "fh_ume_step_v1"));
+    step_ = reinterpret_cast<decltype(step_)>(dlsym(library_, "fh_ume_step_v2"));
     if (!open_ || !close_ || !reset_ || !step_) {
         error = "UmeFrame engine has an incompatible interface";
         return false;
@@ -80,7 +80,9 @@ bool UmeTracker::open(const std::filesystem::path &runtime, const std::filesyste
                         candidate.model, preset.c_str(), threads, message, sizeof message);
         if (engine_) {
             name_ = candidate.label;
+            stereo_acquisition_ = std::string_view(candidate.model) == "int8";
             refine_fingers_ = preset == "quality" && std::string_view(candidate.model) != "mediapipe";
+            std::fprintf(stderr, "%s model files: %s\n", name_, candidate.directory.c_str());
             return true;
         }
         std::fprintf(stderr, "%s could not load %s models in %s: %s\n", candidate.label, candidate.model,
@@ -163,8 +165,17 @@ bool UmeTracker::observe_fingers(const V3 (&model)[21], UmeFingers &fingers, int
     return true;
 }
 
+bool UmeTracker::needs_seed(int side, int64_t capture) const {
+    return !hands_[side].id || capture - hands_[side].seen_ns > 120'000'000;
+}
+
+bool UmeTracker::needs_stereo_acquisition(int64_t capture) const {
+    return stereo_acquisition_ && (needs_seed(0, capture) || needs_seed(1, capture));
+}
+
 bool UmeTracker::step(const std::map<std::string, Image> &images, uint64_t capture, uint64_t now,
-                      skel::Skeleton &skeleton, bool fit, std::vector<const Hand *> &active,
+                      skel::Skeleton &skeleton, bool fit, const std::vector<const Hand *> &acquired,
+                      std::vector<const Hand *> &active,
                       std::vector<Seen> *flag_views) {
     const auto start = std::chrono::steady_clock::now();
     views_ = 0;
@@ -175,9 +186,27 @@ bool UmeTracker::step(const std::map<std::string, Image> &images, uint64_t captu
             ++views_;
         } else images_[i] = {};
     }
+    UmeHand seeds[2]{};
+    if (stereo_acquisition_ && views_ >= 2) {
+        double best_residual[2]{0.025, 0.025};
+        for (const Hand *hand : acquired) {
+            const int side = hand->right();
+            if (!needs_seed(side, int64_t(capture)) || hand->nviews < 2 ||
+                !(hand->residual >= 0 && hand->residual < best_residual[side])) continue;
+            const auto finite = [](V3 p) {
+                return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
+            };
+            if (!std::all_of(std::begin(hand->pts), std::end(hand->pts), finite)) continue;
+            auto &seed = seeds[side];
+            seed.tracked = true;
+            best_residual[side] = hand->residual;
+            for (size_t j = 0; j < 21; ++j)
+                for (size_t axis = 0; axis < 3; ++axis) seed.joints[j][axis] = float(hand->pts[j][axis]);
+        }
+    }
     float head[3][4];
     UmeHand output[2]{};
-    if (!step_(engine_, images_.data(), int64_t(capture), head_.At(capture, now, head) ? head : nullptr, output))
+    if (!step_(engine_, images_.data(), int64_t(capture), head_.At(capture, now, head) ? head : nullptr, seeds, output))
         return false;
 
     int probe = -1;

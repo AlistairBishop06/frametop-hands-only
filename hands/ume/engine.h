@@ -27,4 +27,6 @@ void fh_ume_close(void *engine);
 void fh_ume_reset(void *engine);
 bool fh_ume_step_v1(void *engine, const UmeImage *images, int64_t capture_ns,
                     const float (*head)[4], UmeHand *hands);
+bool fh_ume_step_v2(void *engine, const UmeImage *images, int64_t capture_ns,
+                    const float (*head)[4], const UmeHand *stereo_seeds, UmeHand *hands);
 }

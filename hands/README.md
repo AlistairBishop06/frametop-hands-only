@@ -10,6 +10,10 @@ Choose **Advanced Options → Tracking → Tracking backend**. New installs star
 
 FrameHands checks its model cache and the existing UmeFrame model folder at `~/.local/share/frame-hand-tracking/models/umetrack` before using the bundled UmeTrack weights. The folders below are for manually supplied models.
 
+If UmeTrack has yet to acquire a hand or has lost it, FrameHands can use a detection from its own stereo models to start UmeTrack on the same camera frames. UmeTrack then estimates the pose from the images.
+
+UmeFrame stays headset-relative until the head-pose feed is stable and keeps its current reference through brief gaps. The tracker journal reports the loaded model folder and any cameras skipped for missing or invalid intrinsics.
+
 UmeFrame tracking uses the synchronized side-camera pair and includes upper-camera frames from the same exposure. If the side pair falls behind, it can use a fresh set from the remaining mono cameras and return to the side pair once it recovers. **Balanced** and **Quality** run inference at the available camera cadence. **Power** can skip inference when the hand is steady. In **Quality** with **Fit a hand skeleton** enabled, FrameHands checks individual finger bends against two synchronized views when there is enough time in the tracking interval. It applies corrections to the overlay skeleton and keeps the model's measured pose for gesture detection. **Quality** uses the Quest 3 FP16 split backbone if its files are present. It can also use the optional `emm_v1_q.onnx` motion model to keep crops centred during fast movement. The overlay responds to sustained bends independently for each finger and filters stationary jitter. **Interpolate the hand overlay** and the smoothing slider control the rendered result.
 
 | Model | FrameHands folder | Required files |

@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "head_pose_mode.h"
 
 #include <iostream>
 #include <vector>
@@ -8,6 +9,21 @@ constexpr UmeCamera cameras[]{
     {"slam_left", 640, 480, 330, 330, 320, 240, {}, {{1, 0, 0, -.06}, {0, -1, 0, 0}, {0, 0, -1, 0}}},
     {"slam_right", 640, 480, 330, 330, 320, 240, {}, {{1, 0, 0, .06}, {0, -1, 0, 0}, {0, 0, -1, 0}}},
 };
+
+bool check_head_pose_mode() {
+    constexpr int64_t ms = 1'000'000;
+    float pose[3][4]{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}};
+    UmeHeadPoseMode mode;
+    if (mode.update(1000 * ms, pose) || mode.update(1033 * ms, nullptr) || mode.update(1066 * ms, pose) ||
+        mode.update(1099 * ms, nullptr) || mode.update(1132 * ms, pose) || mode.update(1165 * ms, pose)) return false;
+    if (!mode.update(1198 * ms, pose)) return false;
+    const auto held = mode.update(1264 * ms, nullptr);
+    if (!held || held[0][3] != 0) return false;
+    pose[0][3] = 0.1f;
+    const auto resumed = mode.update(1297 * ms, pose);
+    if (!resumed || resumed[0][3] != 0.1f) return false;
+    return !mode.update(1462 * ms, nullptr) && !mode.update(1495 * ms, pose) && !mode.update(900 * ms, pose);
+}
 
 bool check_model(const char *model, const char *model_dir, const char *detector_dir) {
     char error[1024]{};
@@ -32,6 +48,10 @@ bool check_model(const char *model, const char *model_dir, const char *detector_
 
 int main(int argc, char **argv) {
     if (argc != 3) return 1;
+    if (!check_head_pose_mode()) {
+        std::cerr << "UmeFrame changed reference space during a brief head pose dropout\n";
+        return 1;
+    }
     char error[1024]{};
     if (auto *missing = fh_ume_open_v1(cameras, 2, argv[1], argv[1], "meta_int8", "balanced", 1,
                                       error, sizeof error)) {

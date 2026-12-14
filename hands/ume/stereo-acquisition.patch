@@ -1,0 +1,102 @@
+--- a/src/backends/backend.h
++++ b/src/backends/backend.h
+@@ -44,6 +44,7 @@
+     // hand holding it, often labeled as the other side.
+     uint8_t controller_valid = 0;
+     Vec3 controller[2]{};
++    std::array<HandState, 2> stereo_hands{};  // optional FrameHands detections from these same images
+ };
+ 
+ struct BackendOutput {
+--- a/src/backends/umetrack/umetrack_backend.cpp
++++ b/src/backends/umetrack/umetrack_backend.cpp
+@@ -146,6 +146,7 @@
+         std::string model = cfg.get_string("umetrack_model", "int8");
+         if (model != "float" && model != "int8_fine" && model != "meta" && model != "meta_int8") model = "int8";
+         bool meta = model == "meta" || model == "meta_int8";
++        public_model_ = !meta;
+         int threads = cfg.get_int("umetrack_threads", 2);
+         // 0 = no MediaPipe presence checks. Meta's model scores hand existence itself, so no checks by default.
+         check_every_ = std::max(0, cfg.get_int("umetrack_check_every", meta ? 0 : 4));
+@@ -485,6 +486,8 @@
+         // 1. Results from the background work (MediaPipe search and presence checks), then start the next batch.
+         //    It runs beside the tracking so its 15-50 ms never delay a frame.
+         collect_background();
++        if (in.stereo_hands[0].tracked || in.stereo_hands[1].tracked)
++            acquire_hands(in.stereo_hands, world_from_head_, true);
+         start_background(in);
+         collect_size();
+ 
+@@ -773,8 +776,11 @@
+         return out;
+     }
+ 
+-    static bool plausible(const std::array<Vec3, kMpJoints>& j) {
++    bool plausible(const std::array<Vec3, kMpJoints>& j) const {
+         float span = distance(j[0], j[12]);
++        // A curled middle finger can sit near the wrist even on a correctly triangulated hand.
++        if (public_model_)
++            for (const auto& joint : j) span = std::max(span, distance(j[0], joint));
+         return j[0].z < 0.10f && length(j[0]) < 1.1f && span > 0.06f && span < 0.30f;
+     }
+ 
+@@ -856,17 +862,21 @@
+             if (n == 30 || n == 100 || n == static_cast<size_t>(shape_target_)) log_shape();
+             if (n == static_cast<size_t>(shape_target_) && shape_auto_) apply_shape();
+         }
++        if (job->room == room_) acquire_hands(job->found.hands, job->world_from_head);
++    }
++
++    void acquire_hands(const std::array<HandState, 2>& detections, const Pose& detection_head,
++                       bool stereo_seed = false) {
+         // Your own hands first: closest found hand first, and nothing beyond arm's reach (other people's hands are
+         // almost always further away than your wrist can get from your head).
+         std::vector<const HandState*> found;
+-        for (const HandState& h : job->found.hands)
++        for (const HandState& h : detections)
+             if (h.tracked) found.push_back(&h);
+         auto wrist_dist = [](const HandState* h) { return length(h->joints[static_cast<int>(Joint::Wrist)].pose.position); };
+         std::sort(found.begin(), found.end(), [&](auto a, auto b) { return wrist_dist(a) < wrist_dist(b); });
+         for (const HandState* hp : found) {
+             const HandState& h = *hp;
+             int side = h.side == Side::Right ? 1 : 0;
+-            if (job->room != room_) continue;  // switched frames since this job started
+             auto mp_head = mediapipe::from_openxr(h);
+             if (!plausible(mp_head)) continue;
+             if (length(mp_head[0]) > max_reach_m_) {
+@@ -874,7 +884,7 @@
+                 continue;
+             }
+             std::array<Vec3, kMpJoints> mp{};
+-            for (int j = 0; j < kMpJoints; ++j) mp[j] = transform(job->world_from_head, mp_head[j]);
++            for (int j = 0; j < kMpJoints; ++j) mp[j] = transform(detection_head, mp_head[j]);
+             // The hand holding a controller (not tracked while held) is still seen by the detector, often labeled
+             // as the other side; Meta's model then rejected it, a wasted tracking run each time. Skip finds there.
+             {
+@@ -923,7 +933,7 @@
+             // until it's rejected. With one hand up that happened at every search and made frames late (Minty's log:
+             // ~90 hitches per 10 s). Depth is what's uncertain, not direction from the camera that found it, so a find
+             // lying along a camera's line of sight to a hand we follow is that hand.
+-            std::vector<SourceCamera> wc = world_cams(job->world_from_head);
++            std::vector<SourceCamera> wc = world_cams(detection_head);
+             Vec3 fc = center_of(mp);
+             for (int k = 0; k < 2 && !taken; ++k) {
+                 if (!tracks_[k].active || (k == side && replace)) continue;
+@@ -948,6 +958,9 @@
+             if (!taken && replace) ++stats_.refound;
+             if (taken) continue;
+             start_track(side, mp);
++            if (stereo_seed)
++                std::fprintf(stderr, "fht-trackerd: umetrack: acquired %s hand from FrameHands stereo\n",
++                             side ? "right" : "left");
+             ++stats_.seeds;
+             last_seed_ = Clock::now();
+         }
+@@ -1834,6 +1847,7 @@
+     mediapipe::HandModels checker_;
+     std::unique_ptr<Backend> finder_;
+     bool guess_seeds_ = false;
++    bool public_model_ = false;
+     std::vector<SourceCamera> cams_;   // head-from-camera (factory calibration)
+     std::vector<SourceCamera> fcams_;  // this frame: world-from-camera (= cams_ when head-relative)
+     Pose world_from_head_{};

@@ -14,7 +14,7 @@ case $(uname -m) in
 esac
 mkdir -p "$work" "$out/models" "$out/licenses"
 src=$work/umeframe-$rev
-if [[ ! -f $src/.ready ]]; then
+if [[ ! -f $src/.ready ]] || ! git -C "$src" cat-file -e "$rev^{commit}" 2>/dev/null; then
     mkdir -p "$src"
     git -C "$src" init -q
     git -C "$src" fetch -q --depth 1 https://github.com/Minty245/UmeFrame.git "$rev"
@@ -23,6 +23,16 @@ if [[ ! -f $src/.ready ]]; then
     git -C "$src" archive "$rev" | tar -x -C "$src"
     touch "$src/.ready"
 fi
+
+# Apply to pristine files even when the dependency cache contains an earlier patch.
+patched=$(mktemp -d "$work/stereo-acquisition.XXXXXX")
+trap 'rm -rf "$patched"' EXIT
+files=(src/backends/backend.h src/backends/umetrack/umetrack_backend.cpp)
+git -C "$src" archive "$rev" "${files[@]}" | tar -x -C "$patched"
+patch -d "$patched" -p1 --fuzz=0 -s -f < "$here/stereo-acquisition.patch"
+for file in "${files[@]}"; do
+    if ! cmp -s "$patched/$file" "$src/$file"; then cp "$patched/$file" "$src/$file"; fi
+done
 
 ort=$work/ort-$ort_version-$arch
 if [[ ! -f $ort/.ready ]]; then

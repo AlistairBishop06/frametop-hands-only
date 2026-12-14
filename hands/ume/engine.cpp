@@ -1,4 +1,5 @@
 #include "engine.h"
+#include "head_pose_mode.h"
 
 #include "backends/backend.h"
 #include "backends/mediapipe/hand_fusion.h"
@@ -19,6 +20,7 @@ struct Engine {
     std::string backend;
     std::unique_ptr<fht::Backend> tracker;
     fht::BackendInput input;
+    UmeHeadPoseMode head_pose;
 
     bool start(std::string &error) {
         auto next = fht::make_backend(backend);
@@ -108,11 +110,18 @@ extern "C" EXPORT void fh_ume_close(void *engine) {
 }
 
 extern "C" EXPORT void fh_ume_reset(void *engine) {
-    static_cast<Engine *>(engine)->tracker.reset();
+    auto &state = *static_cast<Engine *>(engine);
+    state.tracker.reset();
+    state.head_pose = {};
 }
 
 extern "C" EXPORT bool fh_ume_step_v1(void *engine, const UmeImage *images, int64_t capture_ns,
                                        const float (*head)[4], UmeHand *hands) {
+    return fh_ume_step_v2(engine, images, capture_ns, head, nullptr, hands);
+}
+
+extern "C" EXPORT bool fh_ume_step_v2(void *engine, const UmeImage *images, int64_t capture_ns,
+                                       const float (*head)[4], const UmeHand *stereo_seeds, UmeHand *hands) {
     auto &state = *static_cast<Engine *>(engine);
     hands[0] = hands[1] = {};
     try {
@@ -125,7 +134,10 @@ extern "C" EXPORT bool fh_ume_step_v1(void *engine, const UmeImage *images, int6
         }
         auto &in = state.input;
         in.frames.clear();
+        in.stereo_hands = {};
+        head = state.head_pose.update(capture_ns, head);
         in.head_valid = head != nullptr;
+        in.head = {};
         if (head) {
             float matrix[3][4];
             for (int row = 0; row < 3; ++row) std::copy_n(head[row], 4, matrix[row]);
@@ -138,6 +150,19 @@ extern "C" EXPORT bool fh_ume_step_v1(void *engine, const UmeImage *images, int6
                 in.frames.push_back({int(i), capture_ns, image.width, image.height, image.stride, image.data});
         }
         if (in.frames.empty()) return true;
+        if (stereo_seeds && in.frames.size() >= 2) {
+            for (int side = 0; side < 2; ++side) {
+                const auto &seed = stereo_seeds[side];
+                if (!seed.tracked) continue;
+                fht::mediapipe::Hand3D hand;
+                hand.right = side == 1;
+                hand.presence = 1;
+                hand.cameras = 2;
+                for (size_t j = 0; j < hand.joints.size(); ++j)
+                    hand.joints[j] = {seed.joints[j][0], seed.joints[j][1], seed.joints[j][2]};
+                in.stereo_hands[side] = fht::mediapipe::to_openxr(hand, capture_ns);
+            }
+        }
         const auto result = state.tracker->process(in);
         for (int side = 0; side < 2; ++side) {
             if (!result.hands[side].tracked) continue;

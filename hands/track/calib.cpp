@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdio>
 
 #include <fstream>
 #include <iterator>
@@ -117,12 +118,20 @@ bool load_calibration(std::map<std::string, Camera> &out, std::string &err) {
         Camera cam;
         cam.name = c["sourceCamera"].asString();
         cam.width = c["width"].asInt(), cam.height = c["height"].asInt();
+        bool has_kb = false;
         for (const Json::Value &in : c["intrinsics"]) {
             if (in["cameraModel"].asString() != "kb") continue;
+            has_kb = true;
             cam.fx = in["fx"].asDouble(), cam.fy = in["fy"].asDouble();
             cam.cx = in["cx"].asDouble(), cam.cy = in["cy"].asDouble();
             cam.k[0] = in["k1"].asDouble(), cam.k[1] = in["k2"].asDouble();
             cam.k[2] = in["k3"].asDouble(), cam.k[3] = in["k4"].asDouble();
+        }
+        if (!has_kb || !(cam.fx > 0 && cam.fy > 0) || !std::isfinite(cam.fx) || !std::isfinite(cam.fy) ||
+            !std::isfinite(cam.cx) || !std::isfinite(cam.cy) ||
+            !std::all_of(std::begin(cam.k), std::end(cam.k), [](double k) { return std::isfinite(k); })) {
+            std::fprintf(stderr, "%s: no usable KB camera intrinsics, left out\n", cam.name.c_str());
+            continue;
         }
         double cam0_from_cam[4][4], head_from_cam[4][4];
         pose(c["extrinsics"], 1e-3, cam0_from_cam);
@@ -133,7 +142,7 @@ bool load_calibration(std::map<std::string, Camera> &out, std::string &err) {
         }
         out[cam.name] = cam;
     }
-    if (out.empty()) err = "no cameras in /persist/xrservice.json";
+    if (out.empty()) err = "no cameras with usable KB intrinsics in /persist/xrservice.json";
     return !out.empty();
 }
 
