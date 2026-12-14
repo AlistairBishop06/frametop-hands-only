@@ -498,6 +498,22 @@ static void CheckDirectTouch() {
     next.hit->origin.z = -0.4;
     assert(!native.Step(1, base + 33'000'000, base + 33'000'000, next).tap);
 
+    native = {};
+    assert(!native.Step(1, base, base, hover).tap);
+    const auto through = ContinueTouchPlane(hover, {0.013, 0, -0.67}, 0.04);
+    assert(through && !ContinueTouchPlane(hover, {0.08, 0, -0.67}, 0.04));
+    assert(!ContinueTouchPlane(hover, {0.013, 0, -0.80}, 0.04));
+    const auto deepTap = native.Step(1, base + 33'000'000, base + 33'000'000, through);
+    assert(deepTap.down && deepTap.tap && deepTap.hover);
+    assert(!native.Step(1, base + 66'000'000, base + 66'000'000, through).tap);
+    assert(!native.Step(1, base + 99'000'000, base + 99'000'000, hover).down);
+
+    TouchSwipe poke;
+    poke.Begin(*deepTap.tap, {0.013, 0, -0.67}, base);
+    assert(poke.PressReady(true, 0));
+    poke.Move(hover, {0.08, 0, -0.5}, base + 33'000'000);
+    assert(!poke.Scrolling());
+
     TouchSwipe swipe;
     const TouchPoint start{1, 0, 0, 0, 0.3, 0.3};
     swipe.Begin(start, {}, base);
@@ -505,36 +521,57 @@ static void CheckDirectTouch() {
     moved.v = 0.004;
     swipe.Move(moved, {}, base + 25'000'000);
     assert(!swipe.Scrolling());
-    moved.v = 0.021;
+    moved.v = 0.027;
     swipe.Move(moved, {}, base + 50'000'000);
     assert(swipe.Scrolling() && swipe.Output(base + 50'000'000)[1] < 0);
     assert(swipe.Output(base + 130'000'000) == TouchSwipe::Axes{});
     swipe.Begin(start, {}, base);
     moved = start;
+    assert(!swipe.PressReady(true, 60'000'000) && swipe.PressReady(false, 60'000'000));
     moved.u = 0.040;
     swipe.Move(moved, {}, base + 33'000'000);
-    assert(swipe.Scrolling() && swipe.Output(base + 33'000'000)[0] < 0);
-    assert(swipe.Output(base + 33'000'000)[1] == 0);
+    assert(!swipe.Scrolling()); // A single sideways jump cannot start scrolling.
+    swipe.Move(moved, {}, base + 33'000'000);
+    assert(!swipe.Scrolling());
+    moved.u = 0.057;
+    swipe.Move(moved, {}, base + 66'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 66'000'000)[0] < 0);
+    assert(swipe.Output(base + 66'000'000)[1] == 0);
     moved = start;
     moved.u = 0.018;
     moved.v = 0.045;
-    swipe.Move(moved, {}, base + 66'000'000);
-    assert(swipe.Output(base + 66'000'000)[0] > 0);  // reversal stays on the locked horizontal axis
-    assert(swipe.Output(base + 66'000'000)[1] == 0);
+    swipe.Move(moved, {}, base + 99'000'000);
+    assert(swipe.Output(base + 99'000'000)[0] > 0);  // reversal stays on the locked horizontal axis
+    assert(swipe.Output(base + 99'000'000)[1] == 0);
     swipe.Begin(start, {}, base);
     moved = start;
-    moved.v = -0.020;
+    moved.v = -0.012;
+    swipe.Move(moved, {}, base + 33'000'000);
+    moved.v = -0.026;
     swipe.Move(moved, {}, base + 66'000'000);
     assert(swipe.Scrolling() && swipe.Output(base + 66'000'000)[1] > 0);
-    swipe.Begin(hover, {0, 0, -0.5}, base);
     moved = hover;
     moved.worldOnly = true;
-    swipe.Move(moved, {0, 0.023, -0.5}, base + 33'000'000);
-    assert(swipe.Scrolling() && swipe.Output(base + 33'000'000)[1] < 0);
-    swipe.Begin(hover, {0, 0, -0.5}, base);
-    swipe.Move(moved, {-0.03, 0.004, -0.5}, base + 33'000'000);
-    assert(swipe.Scrolling() && swipe.Output(base + 33'000'000)[0] > 0);
-    assert(swipe.Output(base + 33'000'000)[1] == 0);
+    moved.gap = 0.006;
+    swipe.Begin(moved, {0, 0, -0.5}, base);
+    moved.u = 0.09;  // UI may jump even if the fingertip is stationary.
+    swipe.Move(moved, {0, 0, -0.5}, base + 25'000'000);
+    moved.u = 0.18;
+    swipe.Move(moved, {0, 0, -0.5}, base + 50'000'000);
+    assert(!swipe.Scrolling());
+    swipe.Move(moved, {-0.012, 0.002, -0.5}, base + 75'000'000);
+    swipe.Move(moved, {-0.029, 0.004, -0.5}, base + 100'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 100'000'000)[0] > 0);
+    assert(swipe.Output(base + 100'000'000)[1] == 0);
+    swipe.Begin(start, {}, base);
+    moved = start;
+    moved.u = 0.014;
+    moved.gap = -0.014;
+    swipe.Move(moved, {}, base + 33'000'000);
+    moved.u = 0.030;
+    moved.gap = -0.026;
+    swipe.Move(moved, {}, base + 66'000'000);
+    assert(!swipe.Scrolling() && swipe.PressReady(true, 66'000'000));
 }
 
 int main() {

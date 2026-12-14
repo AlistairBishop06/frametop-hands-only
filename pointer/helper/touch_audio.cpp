@@ -1,12 +1,15 @@
 #include "touch_feedback.h"
 
 #include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace pointer_pose {
@@ -19,13 +22,44 @@ struct BufferAttr { uint32_t maxlength, tlength, prebuf, minreq, fragsize; };
 constexpr int kS16LE = 3, kPlayback = 1;
 constexpr uint32_t kRate = 24'000;
 
-bool PlayPulse(const std::string &wav) {
+bool SilentSink(const std::string &name) {
+    return name == "auto_null" || name == "null" || name == "dummy" || name.find("null-sink") != std::string::npos;
+}
+
+std::string SessionSink() {
+    std::array<char, 512> line{};
+    std::string sink;
+    if (FILE *query = popen("timeout 0.3s pactl get-default-sink 2>/dev/null", "r")) {
+        if (std::fgets(line.data(), line.size(), query)) {
+            sink = line.data();
+            if (const auto eol = sink.find_first_of("\r\n"); eol != std::string::npos) sink.resize(eol);
+        }
+        if (pclose(query) != 0) sink.clear();
+    }
+    if (!SilentSink(sink)) return sink;
+
+    sink.clear();
+    if (FILE *query = popen("LC_ALL=C timeout 0.3s pactl list short sinks 2>/dev/null", "r")) {
+        while (std::fgets(line.data(), line.size(), query)) {
+            std::istringstream row(line.data());
+            std::string id, name, driver, format, channels, rate, state;
+            if (!(row >> id >> name >> driver >> format >> channels >> rate >> state) ||
+                (name.find("alsa_output.") != 0 && name.find("bluez_output.") != 0)) continue;
+            if (sink.empty()) sink = name;
+            if (state == "RUNNING") sink = name;
+        }
+        if (pclose(query) != 0) sink.clear();
+    }
+    return sink;
+}
+
+bool PlayPulse(const std::string &wav, const std::string &sink) {
     std::ifstream file(wav, std::ios::binary);
     std::array<char, 44> header{};
     if (!file.read(header.data(), header.size()) || std::memcmp(header.data(), "RIFF", 4) ||
         std::memcmp(header.data() + 8, "WAVEfmt ", 8) || std::memcmp(header.data() + 36, "data", 4))
         return false;
-    std::array<char, kRate / 5> samples{}; // Up to 100 ms of mono 16-bit PCM.
+    std::array<char, kRate * 2 / 5> samples{}; // Up to 200 ms of mono 16-bit PCM.
     file.read(samples.data(), samples.size());
     const auto bytes = file.gcount();
     if (bytes <= 0 || bytes == ssize_t(samples.size()) || bytes % 2) return false;
@@ -40,16 +74,32 @@ bool PlayPulse(const std::string &wav) {
         int error = 0;
         bool played = false;
         if (open && write && drain && free) {
-            if (auto *stream = open(nullptr, "FrameHands", kPlayback, nullptr, "Touch feedback", &spec, nullptr, &attr, &error)) {
+            const auto *device = sink.empty() ? nullptr : sink.c_str();
+            if (auto *stream = open(nullptr, "FrameHands", kPlayback, device, "Touch feedback", &spec, nullptr, &attr, &error)) {
                 played = write(stream, samples.data(), size_t(bytes), &error) == 0 && drain(stream, &error) == 0;
                 free(stream);
             }
         }
         dlclose(lib);
-        if (!played) std::fprintf(stderr, "fh-input: tap sound could not play through PulseAudio (%d)\n", error);
         return played;
     }
     return false;
+}
+
+bool PlayWith(const char *player, const char *latency, const std::string &target, const std::string &wav) {
+    const pid_t child = fork();
+    if (child < 0) return false;
+    if (child == 0) {
+        const char *args[] = {"timeout", "-k", "0.2s", "0.8s", player, latency,
+                              target.empty() ? wav.c_str() : target.c_str(),
+                              target.empty() ? nullptr : wav.c_str(), nullptr};
+        execvp(args[0], const_cast<char **>(args));
+        _exit(127);
+    }
+    int status = 0;
+    pid_t result;
+    do { result = waitpid(child, &status, 0); } while (result < 0 && errno == EINTR);
+    return result == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 }  // namespace
 
@@ -62,14 +112,16 @@ int PlayTouchSound() {
         std::fprintf(stderr, "fh-input: bundled tap sound is missing: %s\n", wav.c_str());
         return 1;
     }
-    if (!std::getenv("XDG_RUNTIME_DIR")) {
+    const char *runtimeDir = std::getenv("XDG_RUNTIME_DIR");
+    if (!runtimeDir || !*runtimeDir) {
         const auto runtime = "/run/user/" + std::to_string(getuid());
-        setenv("XDG_RUNTIME_DIR", runtime.c_str(), 0);
+        setenv("XDG_RUNTIME_DIR", runtime.c_str(), 1);
     }
-    if (PlayPulse(wav)) return 0;
-    execlp("pw-play", "pw-play", "--latency=40ms", wav.c_str(), static_cast<char *>(nullptr));
-    execlp("paplay", "paplay", "--latency-msec=40", wav.c_str(), static_cast<char *>(nullptr));
-    std::fputs("fh-input: no session audio player is available for the tap sound\n", stderr);
+    const auto sink = SessionSink();
+    if (PlayPulse(wav, sink) ||
+        PlayWith("pw-play", "--latency=30ms", sink.empty() ? "" : "--target=" + sink, wav) ||
+        PlayWith("paplay", "--latency-msec=30", sink.empty() ? "" : "--device=" + sink, wav)) return 0;
+    std::fputs("fh-input: tap sound failed on the SteamOS user audio session\n", stderr);
     return 1;
 }
 

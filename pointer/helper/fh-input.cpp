@@ -217,15 +217,21 @@ private:
 
 class GazeSurfaces {
 public:
-    void Refresh(const std::vector<std::string> &keys, const std::vector<vr::VROverlayHandle_t> &observed, int64_t now) {
+    void RequestDiscovery() { discoveryRequested_ = true; }
+
+    void Refresh(const std::vector<std::string> &keys, const std::vector<vr::VROverlayHandle_t> &observed,
+                 int64_t now, bool touch = false) {
         if (discovery_.valid() && discovery_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             auto listed = discovery_.get();
-            if (!listed.empty()) discovered_ = std::move(listed);
+            if (listed) discovered_ = std::move(*listed);
         }
-        if (!discovery_.valid() && now >= nextDiscovery_) {
+        if (!discovery_.valid() && (now >= nextDiscovery_ || (discoveryRequested_ && now >= earliestDiscovery_))) {
             discovery_ = std::async(std::launch::async, DiscoverSteamPanels);
+            discoveryRequested_ = false;
+            earliestDiscovery_ = now + 1'500'000'000ll;
             nextDiscovery_ = now + 15'000'000'000ll;
         }
+        if (touch) return;
         panels_.clear();
         auto *overlays = vr::VROverlay();
         const auto add = [&](vr::VROverlayHandle_t panel, std::string_view key) {
@@ -253,7 +259,7 @@ public:
             if (overlays->FindOverlay(key, &panel) == vr::VROverlayError_None) add(panel, key);
         };
         for (const auto &key : keys) find(key.c_str());
-        for (const auto &key : discovered_) find(key.c_str());
+        for (const auto &key : discovered_.gaze) find(key.c_str());
         for (const auto panel : observed) {
             char key[vr::k_unVROverlayMaxKeyLength]{};
             overlays->GetOverlayKey(panel, key, sizeof key);
@@ -275,7 +281,7 @@ public:
         hold_.Reset();
     }
 
-    const std::vector<std::string> &DiscoveredKeys() const { return discovered_; }
+    const std::vector<std::string> &DiscoveredKeys() const { return discovered_.touch; }
 
     AimRay Tip(AimRay ray, std::optional<GazeDepth> depth) {
         tip_ = GazeScreenRay(ray, depth);
@@ -356,26 +362,32 @@ private:
     std::array<vr::VROverlayHandle_t, 2> cursors_{};
     std::optional<AimRay> tip_;
     pointer_pose::GazeDepthHold hold_;
-    std::future<std::vector<std::string>> discovery_;
-    std::vector<std::string> discovered_;
-    int64_t nextDiscovery_ = 0;
+    struct SteamPanels { std::vector<std::string> gaze, touch; };
+    std::future<std::optional<SteamPanels>> discovery_;
+    SteamPanels discovered_;
+    bool discoveryRequested_ = false;
+    int64_t earliestDiscovery_ = 0, nextDiscovery_ = 0;
 
-    static std::vector<std::string> DiscoverSteamPanels() {
-        std::vector<std::string> keys;
+    static std::optional<SteamPanels> DiscoverSteamPanels() {
+        SteamPanels keys;
         constexpr char command[] = "LD_LIBRARY_PATH=/opt/steamvr/bin/linuxarm64 timeout -k 1s 2s "
                                    "/opt/steamvr/bin/linuxarm64/vrcmd --overlays 2>/dev/null";
         FILE *listing = popen(command, "r");
-        if (!listing) return keys;
+        if (!listing) return std::nullopt;
         for (char line[1024]; std::fgets(line, sizeof line, listing);) {
             // vrcmd lists hidden overlays too, so newly shown chrome can be picked up immediately.
-            constexpr std::string_view prefix = "'valve.steam.gamepadui.";
             const std::string_view row(line);
-            if (row.substr(0, prefix.size()) != prefix || row.find("Thumbnail") != row.npos ||
-                row.find("Subview") != row.npos || keys.size() >= 64) continue;
-            const auto end = row.find('\'', 1);
-            if (end != row.npos && end < vr::k_unVROverlayMaxKeyLength) keys.emplace_back(row.substr(1, end - 1));
+            const auto start = row.find_first_not_of(" \t");
+            if (start == row.npos || row[start] != '\'' || row.find("Thumbnail") != row.npos) continue;
+            const auto end = row.find('\'', start + 1);
+            if (end == row.npos || end - start >= vr::k_unVROverlayMaxKeyLength) continue;
+            const auto key = row.substr(start + 1, end - start - 1);
+            if (keys.touch.size() < 128 && (key.find("valve.steam.") == 0 || key.find("system.") == 0 ||
+                                           key.find("gamescope.") == 0)) keys.touch.emplace_back(key);
+            if (keys.gaze.size() < 64 && key.find("valve.steam.gamepadui.") == 0 && row.find("Subview") == row.npos)
+                keys.gaze.emplace_back(key);
         }
-        if (pclose(listing) != 0) keys.clear();
+        if (pclose(listing) != 0) return std::nullopt;
         return keys;
     }
 };
@@ -704,10 +716,17 @@ int main(int argc, char **argv) {
                 ((mode == InteractionMode::Gaze || touchOn) && event.eventType == vr::VREvent_OverlayShown) ||
                 event.eventType == vr::VREvent_OverlayFocusChanged) {
                 const auto target = event.data.overlay.overlayHandle;
-                if (target != vr::k_ulOverlayHandleInvalid &&
-                    std::find(observedOverlays.begin(), observedOverlays.end(), target) == observedOverlays.end()) {
-                    if (observedOverlays.size() == 64) observedOverlays.erase(observedOverlays.begin());
-                    observedOverlays.push_back(target);
+                if (target != vr::k_ulOverlayHandleInvalid) {
+                    char key[vr::k_unVROverlayMaxKeyLength]{};
+                    vr::VROverlay()->GetOverlayKey(target, key, sizeof key);
+                    const std::string_view name(key);
+                    if (name.find("framehands.touch.") != 0 && name.find("framehands.quick-touch.") != 0 &&
+                        std::find(observedOverlays.begin(), observedOverlays.end(), target) == observedOverlays.end()) {
+                        if (observedOverlays.size() == 128) observedOverlays.erase(observedOverlays.begin());
+                        observedOverlays.push_back(target);
+                    }
+                    if (touchOn && event.eventType == vr::VREvent_OverlayShown &&
+                        (name.find("valve.steam.") == 0 || name.find("system.dashboard") == 0)) gazeSurfaces.RequestDiscovery();
                 }
                 nextGazeSurfaces = 0;
             } else if (event.eventType == vr::VREvent_OverlayDestroyed) {
@@ -823,6 +842,7 @@ int main(int argc, char **argv) {
             headPose.Write(NowNs(), poses[0].mDeviceToAbsoluteTracking.m);
         }
         const bool dashboard = vr::VROverlay()->IsDashboardVisible();
+        if (touchOn && dashboard && !wasDashboard) gazeSurfaces.RequestDiscovery();
         if (mode == InteractionMode::Gaze && dashboard != wasDashboard) {
             if (!menuRequestedAt) stopGaze();
             nextGazeScene = nextGazeSurfaces = 0;
@@ -976,12 +996,12 @@ int main(int argc, char **argv) {
         }
         if (touchOn && (dashboard || floatPointer) && poses[0].bPoseIsValid) {
             if (now >= nextGazeSurfaces) {
-                gazeSurfaces.Refresh(overlayKeys, observedOverlays, now);
+                gazeSurfaces.Refresh(overlayKeys, observedOverlays, now, true);
                 nextGazeSurfaces = now + 150'000'000ll;
             }
             std::array<pointer_pose::TouchFinger, 2> fingers{};
             const bool pinching = hands.pinch(0).down || hands.pinch(1).down;
-            if ((!pinching && !pressed && !grabPose) || directTouch.HasPress()) {
+            if ((!pinching && !pressed && !grabPose) || touchingPanel || directTouch.HasPress()) {
                 for (int i = 0; i < 2; ++i) {
                     const auto *hand = measured[i];
                     if (hand && hand->stereo && !hands.grip(i).down &&
@@ -1001,6 +1021,7 @@ int main(int argc, char **argv) {
             const bool nearPanel = directTouch.Update(fingers, poses[0].mDeviceToAbsoluteTracking,
                 overlayKeys, gazeSurfaces.DiscoveredKeys(), observedOverlays, now, touchDebug);
             if (nearPanel && !touchingPanel) {
+                if (showing && directTouch.TakePointer(owner, claimAt, claimedAt, now)) showing = false;
                 resetInteraction();
                 touchingPanel = true;
             }
