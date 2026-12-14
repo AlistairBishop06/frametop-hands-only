@@ -8,6 +8,9 @@ https://github.com/user-attachments/assets/c54dd16b-259a-4c39-ab1a-a1fc931f3f94
 
 https://github.com/user-attachments/assets/5018c196-aec9-4d24-bae9-d963316f9b3a
 
+https://github.com/user-attachments/assets/d31556e3-e168-478f-afe6-6e1b06d02231
+
+
 ## What it does
 
 - **Aim & Pinch** to click, drag, and tilt floating windows by turning your wrist.
