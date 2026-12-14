@@ -27,7 +27,7 @@ Hand input is for SteamVR menus and panels.
 
 ## Install
 
-On a **Steam Frame** running ARM64 SteamOS, open Konsole in the logged-in steamos session. You need your `sudo` password. Run the installer as `steamos`, not with `sudo`:
+On a **Steam Frame** running ARM64 SteamOS, open Konsole in the logged-in steamos session. You need your `sudo` password. Run the installer as `steamos`:
 
 ```bash
 git clone https://github.com/AlistairBishop06/frametop-hands-only.git
