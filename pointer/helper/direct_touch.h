@@ -12,6 +12,7 @@ struct TouchFinger {
     uint32_t hand = 0;
     int64_t sample = 0;
     V tip{};
+    bool pointing = false;
 };
 
 class DirectTouch {

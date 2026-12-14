@@ -474,14 +474,30 @@ class TrackingRecovery:
         self.slow = 0
         self.last_restart = float("-inf")
         self.restart_tracker_first = True
+        self.last_wake = self.wake_pending = None
 
-    def observe(self, now, cameras, seq):
+    def observe(self, now, cameras, seq, wake=None):
+        if wake is not None and 0 <= now - wake < 12 and (self.last_wake is None or wake > self.last_wake):
+            self.last_wake = self.wake_pending = wake
+            self.previous, self.slow = None, 0
         prev = self.previous
         self.previous = (now, cameras, seq)
+        elapsed = now - prev[0] if prev else 0
+        healthy = (elapsed > 0 and seq is not None and prev[2] is not None and seq - prev[2] >= 8 * elapsed)
+        # On a confirmed wake, an alive broker with no frames is also a stall.
+        if self.wake_pending is not None:
+            if healthy:
+                self.wake_pending = None
+            elif now - self.wake_pending >= 4 and now - self.last_restart >= 8:
+                self.wake_pending = None
+                self.previous, self.slow = None, 0
+                self.last_restart = now
+                self.restart_tracker_first = True
+                return UNITS[:2]
+            return ()
         if prev is None or cameras is None or prev[1] is None or cameras[0] != prev[1][0]:
             self.slow = 0
             return ()
-        elapsed = now - prev[0]
         # Idle colour cameras tick at 2 Hz even with the headset off. Mono
         # cameras stop instead, so a trickle of new mono buffers also counts.
         flowing = elapsed > 0 and any(current - before >= (1 if mono else 8 * elapsed)
@@ -489,7 +505,7 @@ class TrackingRecovery:
         if not flowing or (seq is not None and prev[2] is not None and seq < prev[2]):
             self.slow = 0
             return ()
-        if seq is not None and prev[2] is not None and seq - prev[2] >= 8 * elapsed:
+        if healthy:
             self.slow = 0
             self.restart_tracker_first = True
             return ()
@@ -507,21 +523,33 @@ class TrackingRecovery:
 
 def watchdog():
     recovery = TrackingRecovery()
+    sleep_offset = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+    system_wake = 0.0
     while True:
         time.sleep(2)
+        now = time.monotonic()
+        offset = time.clock_gettime(time.CLOCK_BOOTTIME) - now
+        if offset - sleep_offset > 0.25:
+            system_wake = now
+        sleep_offset = offset
         cfg = config()
         if (cfg.get("AUTO_RECOVER", "1") == "0" or cfg.get("AUTO_START", "1") == "0"
                 or not selected() or not active("steamvr.service")
                 or not active("framehands-track.service") or not active("framehands-camd.service")
                 or (RUN / "park").exists() or GAME_PAUSE.exists()):
-            recovery.previous, recovery.slow = None, 0
+            recovery.previous, recovery.slow, recovery.wake_pending = None, 0, None
+            recovery.last_wake = now
             continue
         data = shared(RUN / "hands", b"FHHANDS1", 64)
         seq = struct.unpack_from("<Q", data, 16)[0] if data else None
-        units = recovery.observe(time.monotonic(), camera_activity(), seq)
+        try:
+            hmd_wake = int((RUN / "hmd-wake").read_text()) / 1_000_000_000
+        except (OSError, ValueError):
+            hmd_wake = 0.0
+        units = recovery.observe(now, camera_activity(), seq, max(hmd_wake, system_wake) or None)
         if not units:
             continue
-        print("framehands watchdog: cameras are delivering frames but tracking is slow. Restarting "
+        print("framehands watchdog: tracking has stalled. Restarting "
               + ", ".join(units), flush=True)
         result = ctl("restart", *units)
         if result.returncode:

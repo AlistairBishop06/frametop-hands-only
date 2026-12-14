@@ -481,6 +481,17 @@ static void CheckDirectTouch() {
     assert(!sample(500, 0.006, 0.24, 2).tap);  // outside the physical edge
     assert(!sample(530, 0.060, 0, 2).tap);
     assert(!sample(560, 0.006, 0, 2, 2).tap);  // a different hand cannot inherit the tap
+
+    FingertipContact native;
+    TouchPoint hover{7, 0, 0, 0.050, 1, 1, AimRay{{0.01, 0, -0.5}, {0, 0, 1}}};
+    TouchPoint next{7, 0, 0, 0.006, 1, 1, AimRay{{0.02, 0, -0.5}, {0, 0, 1}}};
+    assert(!native.Step(1, base, base, hover).tap);
+    const auto nativeTap = native.Step(1, base + 33'000'000, base + 33'000'000, next).tap;
+    assert(nativeTap && nativeTap->hit && std::abs(nativeTap->hit->origin.x - 0.0186) < 0.001);
+    native = {};
+    assert(!native.Step(1, base, base, hover).tap);
+    next.hit->origin.z = -0.4;
+    assert(!native.Step(1, base + 33'000'000, base + 33'000'000, next).tap);
 }
 
 int main() {

@@ -22,6 +22,14 @@ int main() {
     assert(fh_frames::capture_time(310 * ms, 300 * ms, 30 * ms) == 280 * ms);
     assert(fh_frames::capture_time(40 * ms, 300 * ms, 30 * ms) == 300 * ms);
     assert(fh_frames::capture_time(360 * ms, 300 * ms, 30 * ms) == 300 * ms);
+    fh_frames::CaptureGap wake;
+    assert(!wake.Observe(1 * ms));
+    assert(!wake.Observe(34 * ms));
+    assert(!wake.Observe(34 * ms));  // reading the same slot is not a wake
+    assert(wake.Observe(900 * ms));   // the headset can pause without suspending Linux
+    assert(!wake.Observe(1900 * ms));  // a trickle of frames cannot cause repeated resets
+    for (uint64_t t : {1933, 1967, 2000}) assert(!wake.Observe(t * ms));
+    assert(wake.Observe(3000 * ms));
 
     const std::array<Slots, 4> rig{a, b, Slots{{{9, 103 * ms}}}, Slots{}};
     const auto group = fh_frames::latest_ume_set(rig, 90 * ms);

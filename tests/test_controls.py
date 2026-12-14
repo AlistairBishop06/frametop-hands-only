@@ -457,6 +457,24 @@ class ControlTests(unittest.TestCase):
             ring.write_bytes(header)
             self.assertIsNone(cli.camera_activity())
 
+    def test_confirmed_wake_recovers_when_broker_has_no_frames(self):
+        recovery = cli.TrackingRecovery()
+        stream = ((11, 22), [(100, True), (4, False)])
+        for now in (10, 12, 14):
+            self.assertEqual(recovery.observe(now, stream, 200), ())
+        self.assertEqual(recovery.observe(16, stream, 200, wake=15), ())
+        self.assertEqual(recovery.observe(18, stream, 202, wake=15), ())
+        self.assertEqual(recovery.observe(20, stream, 204, wake=15), cli.UNITS[:2])
+        self.assertEqual(recovery.observe(22, None, None, wake=15), ())
+        self.assertEqual(recovery.observe(24, None, None, wake=15), ())
+
+    def test_watchdog_leaves_a_healthy_wake_alone(self):
+        recovery = cli.TrackingRecovery()
+        for now in (10, 12, 14, 16, 18):
+            stream = ((11, 22), [(now * 30, True)])
+            self.assertEqual(recovery.observe(now, stream, now * 60, wake=9), ())
+        self.assertIsNone(recovery.wake_pending)
+
     def test_watchdog_is_only_enabled_when_tracking_is_autostarted(self):
         from types import SimpleNamespace
         commands=[]

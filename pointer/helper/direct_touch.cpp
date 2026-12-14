@@ -1,5 +1,6 @@
 #include "direct_touch.h"
 #include "pointer_device.h"
+#include "gaze_pointer.h"
 #include "../../config/dashboard_touch.h"
 
 namespace pointer_pose {
@@ -37,79 +38,147 @@ struct TrackingSpace {
             Axis(compositor, 1) * Dot(delta, Axis(raw, 1)) +
             Axis(compositor, 2) * Dot(delta, Axis(raw, 2));
     }
+
+    std::optional<TrackingSpace> At(vr::ETrackingUniverseOrigin other) const {
+        if (other == origin) return *this;
+        if (other == vr::TrackingUniverseRawAndUncalibrated) return TrackingSpace{other, raw, raw};
+        vr::TrackedDevicePose_t pose{};
+        vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(other, 0, &pose, 1);
+        if (!pose.bPoseIsValid) return std::nullopt;
+        return TrackingSpace{other, raw, pose.mDeviceToAbsoluteTracking};
+    }
 };
+
+bool KnownSteamPanel(std::string_view key) {
+    return key.find("valve.steam.") == 0 || key.find("gamescope.") == 0 ||
+           key == "system.dashboard" || key.find("system.dashboard.") == 0 ||
+           key.find("system.desktop") == 0 || key == "system.keyboard" || key == "system.settings";
+}
+
+bool SteamChrome(std::string_view key) {
+    return key.find("valve.steam.gamepadui.bar") == 0 || key.find("valve.steam.gamepadui.floatingfooter") == 0 ||
+           key.find("valve.steam.gamepadui.undock") == 0;
+}
 
 struct Surface {
     Handle handle;
     V center, right, up, normal;
     double width, height;
-    bool dashboard, flat;
+    bool dashboard, flat, chrome;
+
+    bool HasPlane() const { return width > 0 && height > 0; }
 
     ContactMarker PlaneMarker(TouchPoint p) const {
         return {center + right * p.u + up * p.v, normal};
     }
 
-    std::optional<ContactMarker> Intersect(V p, const TrackingSpace &space) const {
-        constexpr double approach = 0.27;
-        const auto source = space.FromRaw(p + normal * approach);
-        const auto direction = space.FromRaw(normal * -1, true);
+    std::optional<ContactMarker> Intersect(AimRay ray, const TrackingSpace &space) const {
+        const auto source = space.FromRaw(ray.origin);
+        const auto direction = space.FromRaw(ray.direction, true);
         const vr::VROverlayIntersectionParams_t query{
             {{float(source.x), float(source.y), float(source.z)}},
             {{float(direction.x), float(direction.y), float(direction.z)}}, space.origin};
         vr::VROverlayIntersectionResults_t hit{};
-        if (!vr::VROverlay()->ComputeOverlayIntersection(handle, &query, &hit)) return std::nullopt;
+        if (!vr::VROverlay()->ComputeOverlayIntersection(handle, &query, &hit) ||
+            !std::isfinite(hit.fDistance) || hit.fDistance <= 0) return std::nullopt;
         auto n = space.ToRaw(Vector(hit.vNormal), true);
         const double len = Length(n);
-        if (!std::isfinite(len) || len < 0.5) n = normal;
-        else n = n * ((Dot(n, normal) < 0 ? -1.0 : 1.0) / len);
+        if (!std::isfinite(len) || len < 0.5) n = ray.direction * -1;
+        else n = n * ((Dot(n, ray.direction) > 0 ? -1.0 : 1.0) / len);
         return ContactMarker{space.ToRaw(Vector(hit.vPoint)), n};
+    }
+
+    std::optional<ContactMarker> Near(V p, const TrackingSpace &space) const {
+        if (HasPlane()) {
+            if (auto hit = Intersect({p + normal * 0.28, normal * -1}, space)) return hit;
+        }
+        const V head = Position(space.raw);
+        const double range = Length(p - head);
+        if (range < 0.12) return std::nullopt;
+        const AimRay ray{head, (p - head) * (1 / range)};
+        if (auto hit = Intersect(ray, space)) return hit;
+        if (space.origin != vr::TrackingUniverseRawAndUncalibrated) {
+            const auto raw = space.At(vr::TrackingUniverseRawAndUncalibrated);
+            return Intersect(ray, *raw);
+        }
+        return std::nullopt;
     }
 
     std::optional<TouchPoint> Probe(V finger, const TrackingSpace &space) const {
         const V relative = finger - center;
         TouchPoint point{handle, Dot(relative, right), Dot(relative, up), Dot(relative, normal),
                          width * 0.5, height * 0.5};
-        if (!point.Inside(0.025) || point.gap > 0.24 || point.gap < -0.19) return std::nullopt;
-        if (!dashboard) {
-            if (const auto hit = Intersect(finger, space)) point.gap = Dot(finger - hit->point, hit->normal);
-            else if (!flat || point.Inside()) return std::nullopt;
+        const bool nearPlane = HasPlane() && point.Inside(0.03) && point.gap <= 0.24 && point.gap >= -0.19;
+        if (dashboard && nearPlane) return point;
+        if (const auto hit = Near(finger, space)) {
+            const auto delta = finger - hit->point;
+            const double gap = Dot(delta, hit->normal);
+            // A grazing head ray can hit far from the finger even when its normal gap is tiny.
+            if (Length(delta) > 0.24) return std::nullopt;
+            if (nearPlane) {
+                point.gap = gap;
+                point.hit = AimRay{hit->point, hit->normal};
+                return point;
+            }
+            // System overlays can return exact intersections while withholding their layout.
+            return TouchPoint{handle, 0, 0, gap, 1, 1, AimRay{hit->point, hit->normal}, true};
         }
-        return point;
+        if (nearPlane && flat && (chrome || !point.Inside())) return point;
+        return std::nullopt;
     }
 
     std::optional<ContactMarker> Marker(TouchPoint p, const TrackingSpace &space) const {
         const auto point = PlaneMarker(p);
-        return dashboard ? std::optional<ContactMarker>(point) : Intersect(point.point, space);
+        if (dashboard) return point;
+        if (HasPlane() && !p.worldOnly) {
+            if (auto hit = Intersect({point.point + normal * 0.28, normal * -1}, space)) return hit;
+            if (chrome && flat) return point;
+        }
+        if (p.hit) return ContactMarker{p.hit->origin, p.hit->direction};
+        return std::nullopt;
     }
 };
 
-std::optional<Surface> ReadSurface(Handle handle, bool dashboard, const TrackingSpace &space) {
+std::optional<Surface> ReadSurface(Handle handle, std::string_view key, const TrackingSpace &space) {
     auto *api = vr::VROverlay();
     if (!api->IsOverlayVisible(handle)) return std::nullopt;
+    const bool dashboard = key == "framehands.dashboard";
+    if (dashboard && !api->IsActiveDashboardOverlay(handle)) return std::nullopt;
     vr::VROverlayInputMethod method{};
-    if (api->GetOverlayInputMethod(handle, &method) != vr::VROverlayError_None ||
-        method != vr::VROverlayInputMethod_Mouse) return std::nullopt;
+    if (!dashboard && !KnownSteamPanel(key) && !api->IsHoverTargetOverlay(handle) &&
+        (api->GetOverlayInputMethod(handle, &method) != vr::VROverlayError_None ||
+         method != vr::VROverlayInputMethod_Mouse)) return std::nullopt;
+    const auto intersectionOnly = Surface{handle, {}, {}, {}, {}, 0, 0, false, false, false};
     float width = 0, curve = 0;
     vr::HmdVector2_t scale{};
-    if (api->GetOverlayWidthInMeters(handle, &width) != vr::VROverlayError_None || width <= 0 ||
-        api->GetOverlayMouseScale(handle, &scale) != vr::VROverlayError_None || scale.v[0] <= 0 || scale.v[1] <= 0)
-        return std::nullopt;
-    if (scale.v[0] == 1 && scale.v[1] == 1) {
+    if (api->GetOverlayWidthInMeters(handle, &width) != vr::VROverlayError_None || width <= 0) return intersectionOnly;
+    api->GetOverlayMouseScale(handle, &scale);
+    if (scale.v[0] <= 1 && scale.v[1] <= 1) {
         uint32_t w = 0, h = 0;
         if (api->GetOverlayTextureSize(handle, &w, &h) == vr::VROverlayError_None && w && h)
             scale = {{float(w), float(h)}};
+        else return intersectionOnly;
     }
+    if (scale.v[0] <= 0 || scale.v[1] <= 0) return intersectionOnly;
     const float height = width * scale.v[1] / scale.v[0];
     vr::HmdMatrix34_t pose{};
+    auto poseSpace = space;
     const vr::HmdVector2_t middle{{width * 0.5f, height * 0.5f}};
-    if (api->GetTransformForOverlayCoordinates(handle, space.origin, middle, &pose) != vr::VROverlayError_None)
-        return std::nullopt;
-    const V center = space.ToRaw(Position(pose));
-    const V normal = space.ToRaw(Axis(pose, 2) * -1, true);
-    if (Dot(Position(space.raw) - center, normal) < 0.02) return std::nullopt;
+    vr::ETrackingUniverseOrigin origin{};
+    const auto absolute = api->GetOverlayTransformAbsolute(handle, &origin, &pose);
+    if (!dashboard && absolute == vr::VROverlayError_None) {
+        const auto transformed = space.At(origin);
+        if (!transformed) return intersectionOnly;
+        poseSpace = *transformed;
+    } else if (api->GetTransformForOverlayCoordinates(handle, space.origin, middle, &pose) != vr::VROverlayError_None)
+        return intersectionOnly;
+    const V center = poseSpace.ToRaw(Position(pose));
+    V normal = poseSpace.ToRaw(Axis(pose, 2), true);
+    if (Length(normal) < 0.5) return intersectionOnly;
+    if (Dot(Position(space.raw) - center, normal) < 0) normal = normal * -1;
     api->GetOverlayCurvature(handle, &curve);
-    return Surface{handle, center, space.ToRaw(Axis(pose, 0), true), space.ToRaw(Axis(pose, 1), true),
-                   normal, width, height, dashboard, curve < 0.001f};
+    return Surface{handle, center, poseSpace.ToRaw(Axis(pose, 0), true), poseSpace.ToRaw(Axis(pose, 1), true),
+                   normal, width, height, dashboard, curve < 0.001f, SteamChrome(key)};
 }
 }  // namespace
 
@@ -118,13 +187,17 @@ struct DirectTouch::State {
     std::array<Ripple, 2> ripples{};
     unsigned nextRipple = 0;
     std::array<FingertipContact, 2> hands;
-    std::vector<std::pair<Handle, bool>> handles;
+    std::vector<std::pair<Handle, std::string>> handles;
     std::vector<Surface> surfaces;
+    std::array<Handle, 2> cursors{};
     TrackingSpace space;
     TouchFeedback feedback{"framehands.touch"};
     std::optional<TouchPoint> focus, tap, nextTap, lastEvent;
     bool held = false, virtualShown = false, delivered = false, dashboard = false;
     int side = -1, virtualSide = -1;
+    int probeSide = -1;
+    std::optional<AimRay> probe, lastProbe;
+    int64_t lastProbeAt = 0, lastClaim = 0;
     int64_t tapAt = 0, nextTapAt = 0, pressAt = 0, claimAt = 0, readyAt = 0;
     int64_t nextScan = 0, nextReport = 0, lastMessage = 0;
 
@@ -138,34 +211,69 @@ struct DirectTouch::State {
         return std::nullopt;
     }
 
+    bool PrimaryPointer() const {
+        const auto device = vr::VROverlay()->GetPrimaryDashboardDevice();
+        if (device == vr::k_unTrackedDeviceIndexInvalid) return false;
+        char type[48]{};
+        vr::VRSystem()->GetStringTrackedDeviceProperty(device, vr::Prop_ControllerType_String, type, sizeof type);
+        return std::string_view(type) == "fh_pointer";
+    }
+
+    std::optional<TouchPoint> CursorPoint(V tip, int64_t now) const {
+        if (!lastProbe || now - lastProbeAt > 85'000'000) return std::nullopt;
+        const auto &ray = *lastProbe;
+        const V offset = tip - ray.origin;
+        if (Length(offset - ray.direction * Dot(offset, ray.direction)) > 0.028) return std::nullopt;
+        for (const auto handle : cursors) {
+            if (!handle || !vr::VROverlay()->IsOverlayVisible(handle)) continue;
+            vr::ETrackingUniverseOrigin origin{};
+            vr::HmdMatrix34_t pose{};
+            if (vr::VROverlay()->GetOverlayTransformAbsolute(handle, &origin, &pose) != vr::VROverlayError_None) continue;
+            const auto transform = space.At(origin);
+            if (!transform) continue;
+            const V hit = transform->ToRaw(Position(pose));
+            if (!GazeCursorDepth(ray, hit) || Length(hit - tip) > 0.19) continue;
+            return TouchPoint{handle, 0, 0, Dot(hit - tip, ray.direction), 1, 1, AimRay{hit, ray.direction * -1}, true};
+        }
+        return std::nullopt;
+    }
+
     void Refresh(const std::vector<std::string> &keys, const std::vector<std::string> &discovered,
                  const std::vector<Handle> &observed, int64_t now) {
         auto *api = vr::VROverlay();
         if (now >= nextScan) {
             nextScan = now + 160'000'000;
             handles.clear();
-            Handle dashboard = 0;
-            api->FindOverlay("framehands.dashboard", &dashboard);
-            const auto add = [&](Handle handle) {
-                if (handle && std::none_of(handles.begin(), handles.end(), [=](auto entry) { return entry.first == handle; }))
-                    handles.emplace_back(handle, handle == dashboard);
+            const auto add = [&](Handle handle, std::string_view key) {
+                if (handle && !key.empty() && (key.find("framehands.") != 0 || key == "framehands.dashboard") &&
+                    key != "system.cursor" && key != "system.pointer" &&
+                    std::none_of(handles.begin(), handles.end(), [=](const auto &entry) { return entry.first == handle; }))
+                    handles.emplace_back(handle, key);
             };
             const auto find = [&](const char *key) {
                 Handle handle = 0;
-                if (api->FindOverlay(key, &handle) == vr::VROverlayError_None) add(handle);
+                if (api->FindOverlay(key, &handle) == vr::VROverlayError_None) add(handle, key);
             };
-            add(dashboard);
+            find("framehands.dashboard");
             for (const auto &key : keys) find(key.c_str());
             for (const auto &key : discovered) find(key.c_str());
             for (const auto key : {"system.dashboard", "system.desktop", "system.keyboard",
                                    "system.dashboard.nowplaying", "system.dashboard.quicklaunch",
                                    "valve.steam.gamepadui.main", "valve.steam.gamepadui.bar",
                                    "valve.steam.gamepadui.floatingfooter", "valve.steam.gamepadui.undock"}) find(key);
-            for (const auto handle : observed) add(handle);
+            for (const auto handle : observed) {
+                char key[vr::k_unVROverlayMaxKeyLength]{};
+                if (api->GetOverlayKey(handle, key, sizeof key) == vr::VROverlayError_None) add(handle, key);
+            }
+            cursors = {};
+            api->FindOverlay("system.cursor", &cursors[0]);
+            api->FindOverlay("system.pointer", &cursors[1]);
         }
         surfaces.clear();
         for (const auto &entry : handles)
             if (const auto surface = ReadSurface(entry.first, entry.second, space)) surfaces.push_back(*surface);
+        if (api->IsDashboardVisible()) for (const auto cursor : cursors)
+            if (cursor && api->IsOverlayVisible(cursor)) surfaces.push_back({cursor, {}, {}, {}, {}, 0, 0, false, false, false});
     }
 
     void Release(int fd) {
@@ -180,6 +288,28 @@ struct DirectTouch::State {
         virtualShown = false;
         virtualSide = -1;
         claimAt = readyAt = 0;
+        lastProbe.reset();
+    }
+
+    void DriveVirtual(int fd, int hand, AimRay ray, int64_t now, bool dashboardVisible) {
+        if (virtualSide != hand) HideVirtual(fd);
+        const auto q = AimRotation(ray.direction);
+        SendPoses(fd, {ray.origin, q}, {ray.origin - ray.direction * 0.05, q});
+        if (!virtualShown) {
+            Send(fd, hand ? "role right" : "role left");
+            if (Send(fd, "show")) {
+                virtualShown = true;
+                virtualSide = hand;
+                claimAt = now + 160'000'000;
+            }
+        } else if ((claimAt && now >= claimAt) ||
+                   (dashboardVisible && readyAt && !PrimaryPointer() && now - lastClaim >= 140'000'000)) {
+            if (Send(fd, "btn a 1") && Send(fd, "btn a 0")) {
+                claimAt = 0;
+                lastClaim = now;
+                readyAt = now + 35'000'000;
+            }
+        }
     }
 
     static bool DashboardEvent(int fd, TouchPoint p, dashboard_touch::Phase phase) {
@@ -199,12 +329,16 @@ bool DirectTouch::Update(const std::array<TouchFinger, 2> &fingers, const vr::Hm
                          const std::vector<Handle> &observed,
                          int64_t now, bool debug) {
     auto &s = *state_;
+    s.probe.reset();
     if (fingers[0].hand || fingers[1].hand || s.focus || s.tap ||
         std::any_of(s.ripples.begin(), s.ripples.end(), [now](const auto &r) { return r.at && now - r.at < kTouchRippleNs; })) {
         s.space = TrackingSpace::Read(head);
         s.Refresh(keys, discovered, observed, now);
     } else s.surfaces.clear();
 
+    const bool nativeDashboard = vr::VROverlay()->IsDashboardVisible() &&
+        std::none_of(s.surfaces.begin(), s.surfaces.end(), [](const Surface &panel) { return panel.dashboard; });
+    const bool cursorReady = nativeDashboard && s.virtualShown && s.lastProbe && s.PrimaryPointer();
     std::array<TouchContact, 2> contacts{};
     for (int i = 0; i < 2; ++i) {
         const auto &f = fingers[i];
@@ -213,12 +347,29 @@ bool DirectTouch::Update(const std::array<TouchFinger, 2> &fingers, const vr::Hm
         std::optional<TouchPoint> best;
         double score = 0.26;
         if (f.hand) for (const auto &surface : s.surfaces) {
+            if (surface.handle == s.cursors[0] || surface.handle == s.cursors[1]) continue;
             if (hand.Down() && previous && surface.handle != previous) continue;
             const auto point = surface.Probe(f.tip, s.space);
             if (!point) continue;
             const double distance = std::abs(point->gap) + (point->Inside() ? 0.0 : 0.045) -
                                     (surface.handle == previous ? 0.02 : 0.0);
             if (distance < score) { score = distance; best = point; }
+        }
+        if (f.hand && cursorReady && s.virtualSide == i) {
+            if (auto point = s.CursorPoint(f.tip, now)) {
+                if (!best || std::abs(point->gap) + 0.02 < std::abs(best->gap) ||
+                    (previous == point->panel && std::abs(point->gap) <= std::abs(best->gap) + 0.02)) best = point;
+            }
+        }
+        if (nativeDashboard && f.hand && f.pointing && (!s.probe || s.virtualSide == i)) {
+            const V direction = f.tip - Position(head);
+            const auto range = Length(direction);
+            const V forward = Axis(head, 2) * -1;
+            if (range > 0.24 && Dot(direction, forward) > range * 0.68) {
+                const auto aim = direction * (1 / range);
+                s.probe = AimRay{f.tip - aim * 0.16, aim};
+                s.probeSide = i;
+            }
         }
         contacts[i] = hand.Step(f.hand, f.sample, now, best);
     }
@@ -246,7 +397,7 @@ bool DirectTouch::Update(const std::array<TouchFinger, 2> &fingers, const vr::Hm
                      s.surfaces.size(), s.side, (unsigned long long)(s.focus ? s.focus->panel : 0),
                      s.focus ? s.focus->gap : 99.0, int(bool(s.tap)), int(s.delivered));
     }
-    return bool(s.focus) || bool(s.tap);
+    return bool(s.focus) || bool(s.tap) || bool(s.probe);
 }
 
 void DirectTouch::Dispatch(int fd, int64_t now, bool sound) {
@@ -262,38 +413,42 @@ void DirectTouch::Dispatch(int fd, int64_t now, bool sound) {
         s.feedback.Ripple(i, mark, now - ring.at, range(mark));
     }
     const auto *surface = s.focus ? s.Find(s.focus->panel) : nullptr;
-    if (!surface || !marker || (s.tap && !s.delivered && now - s.tapAt > 450'000'000)) {
+    if ((!surface || !marker) && s.probe && !s.tap) {
+        s.DriveVirtual(fd, s.probeSide, *s.probe, now, true);
+        s.lastProbe = s.probe;
+        s.lastProbeAt = now;
+        return;
+    }
+    if (!surface || !marker || (s.tap && !s.delivered && now - s.tapAt > 650'000'000)) {
         s.Release(fd);
         s.HideVirtual(fd);
-        if (!surface || (s.tap && now - s.tapAt > 450'000'000)) {
+        if (!surface || (s.tap && now - s.tapAt > 650'000'000)) {
             s.tap.reset();
             s.nextTap.reset();
         }
         return;
     }
-    if (!s.delivered) s.dashboard = surface->dashboard;
+    if (!s.delivered) {
+        struct stat st{};
+        const auto socket = hand_calibration::Runtime() / "dashboard-touch.sock";
+        s.dashboard = surface->dashboard && lstat(socket.c_str(), &st) == 0 && S_ISSOCK(st.st_mode);
+    }
     if (s.dashboard) s.HideVirtual(fd);
     else {
-        if (s.virtualSide != s.side) s.HideVirtual(fd);
-        const auto q = AimRotation(marker->normal * -1);
-        SendPoses(fd, {marker->point + marker->normal * 0.018, q}, {marker->point + marker->normal * 0.065, q});
-        if (!s.virtualShown) {
-            Send(fd, s.side ? "role right" : "role left");
-            if (Send(fd, "show")) {
-                s.virtualShown = true;
-                s.virtualSide = s.side;
-                s.claimAt = now + 160'000'000;
-            }
-        } else if (s.claimAt && now >= s.claimAt) {
-            if (Send(fd, "btn a 1") && Send(fd, "btn a 0")) {
-                s.claimAt = 0;
-                s.readyAt = now + 24'000'000;
-            }
-        }
+        const bool cursor = surface->handle == s.cursors[0] || surface->handle == s.cursors[1];
+        const bool follow = !s.tap || (s.delivered && s.held && now - s.pressAt >= 45'000'000);
+        const AimRay ray = cursor && follow && s.probe && s.probeSide == s.side ? *s.probe :
+            AimRay{marker->point + marker->normal * (cursor ? 0.055 : 0.025), marker->normal * -1};
+        const bool dashboardVisible = vr::VROverlay()->IsDashboardVisible();
+        s.DriveVirtual(fd, s.side, ray, now, dashboardVisible);
+        s.lastProbe = dashboardVisible ? std::optional<AimRay>(ray) : std::nullopt;
+        s.lastProbeAt = now;
     }
     if (s.tap && !s.delivered) {
         if (s.dashboard ? State::DashboardEvent(fd, *s.tap, dashboard_touch::Phase::Down) :
-            (s.virtualShown && s.readyAt && now >= s.readyAt && Send(fd, "btn trigger 1"))) {
+            (s.virtualShown && s.readyAt && now >= s.readyAt &&
+             (!vr::VROverlay()->IsDashboardVisible() || s.PrimaryPointer() ||
+              vr::VROverlay()->IsHoverTargetOverlay(surface->handle)) && Send(fd, "btn trigger 1"))) {
             s.delivered = true;
             s.pressAt = now;
             s.lastMessage = now;
@@ -326,6 +481,7 @@ void DirectTouch::Reset(int fd) {
     s.hands = {};
     s.ripples = {};
     s.focus.reset();
+    s.probe.reset();
     s.tap.reset();
     s.nextTap.reset();
     s.side = -1;

@@ -26,6 +26,8 @@ print("Retest that game-pause releases virtual pointer inputs, opts out of the h
 print("Retest PAUSE_IN_GAMES in SteamVR Home/Aurora, a local game, and a streamed VR game; inspect the scene app key and resume on exit.")
 print("Retest Direct Touch overlay discovery, GetTransformForOverlayCoordinates, and fingertip contact on the dashboard and floated panels after a SteamVR update.")
 print("Retest fast repeat taps, a brief loss of one camera view during a touch, and taps on an angled panel. Verify that the touch dot and click ripple agree and that a FrameHands dashboard slider can be dragged.")
+print("Retest Direct Touch in SteamVR settings, on the Store page, on floating window controls, and on the FrameHands dashboard.")
+print("Retest headset standby and system suspend. Verify normal tracking after wake and check the FrameHands tracker and watchdog journals if recovery takes more than a few seconds.")
 if shutil.which("pw-play"):
     print("Retest the optional Direct Touch tap sound after SteamOS audio updates.")
 else:

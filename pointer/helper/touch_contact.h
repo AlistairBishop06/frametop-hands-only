@@ -8,6 +8,8 @@ namespace pointer_pose {
 struct TouchPoint {
     uint64_t panel = 0;
     double u = 0, v = 0, gap = 0, halfWidth = 0, halfHeight = 0;
+    std::optional<AimRay> hit{};  // Exact world-space hit for a panel without a usable local transform.
+    bool worldOnly = false;
     bool Inside(double margin = 0) const {
         return std::abs(u) <= halfWidth + margin && std::abs(v) <= halfHeight + margin;
     }
@@ -49,9 +51,15 @@ public:
             const double travel = previous->gap - point->gap;
             const double t = (previous->gap - press) / travel;
             auto contact = *point;
-            contact.u = previous->u + (point->u - previous->u) * t;
-            contact.v = previous->v + (point->v - previous->v) * t;
-            if (travel < 0.16 && contact.Inside()) {
+            if (previous->worldOnly == point->worldOnly) {
+                contact.u = previous->u + (point->u - previous->u) * t;
+                contact.v = previous->v + (point->v - previous->v) * t;
+            }
+            if (previous->hit && contact.hit)
+                contact.hit->origin = previous->hit->origin + (contact.hit->origin - previous->hit->origin) * t;
+            const bool sameSurface = !previous->hit || !point->hit ||
+                std::abs(Dot(point->hit->origin - previous->hit->origin, point->hit->direction)) < 0.045;
+            if (travel < 0.16 && sameSurface && contact.Inside()) {
                 tap = contact;
                 down_ = true;
                 pressed_ = sample;

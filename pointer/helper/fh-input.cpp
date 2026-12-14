@@ -667,17 +667,39 @@ int main() {
     constexpr int64_t kPendingTimeoutNs = 600'000'000ll;
     fh::HeadPoseWriter headPose;
     headPose.Open();
-    for (; vr::VRSystem()->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd);
-         std::this_thread::sleep_for(std::chrono::milliseconds(12))) {
+    const auto wakeFile = hand_calibration::Runtime() / "hmd-wake";
+    bool hmdStandby = false;
+    int64_t nextActivityCheck = 0, lastWake = 0;
+    const auto clearStandbyInput = [&] {
+        quickMenu.Close();
+        directTouch.Reset(fd);
+        touchingPanel = false;
+        stopMenu();
+        resetInteraction();
+        menuGesture = {};
+    };
+    const auto noteWake = [&](int64_t now) {
+        hmdStandby = false;
+        if (lastWake && now - lastWake < 2'000'000'000) return;
+        lastWake = now;
+        clearStandbyInput();
+        hand_calibration::Write(wakeFile, std::to_string(now) + "\n");
+    };
+    bool hmdDisconnected = false;
+    for (;; std::this_thread::sleep_for(std::chrono::milliseconds(12))) {
         const int64_t now = NowNs();
         quickMenu.PollCommand();
         vr::VREvent_t event;
         while (vr::VRSystem()->PollNextEvent(&event, sizeof event)) {
             if (event.eventType == vr::VREvent_Quit) goto done;
+            if (event.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd) {
+                if (event.eventType == vr::VREvent_EnterStandbyMode) hmdStandby = true;
+                if (event.eventType == vr::VREvent_LeaveStandbyMode) noteWake(now);
+            }
             if (event.eventType == vr::VREvent_SceneApplicationStateChanged ||
                 event.eventType == vr::VREvent_SceneApplicationChanged) nextGazeScene = 0;
             if (event.eventType == vr::VREvent_OverlayCreated ||
-                (mode == InteractionMode::Gaze && event.eventType == vr::VREvent_OverlayShown) ||
+                ((mode == InteractionMode::Gaze || touchOn) && event.eventType == vr::VREvent_OverlayShown) ||
                 event.eventType == vr::VREvent_OverlayFocusChanged) {
                 const auto target = event.data.overlay.overlayHandle;
                 if (target != vr::k_ulOverlayHandleInvalid &&
@@ -694,6 +716,24 @@ int main() {
             } else if (event.eventType == vr::VREvent_OverlayHidden) {
                 nextGazeSurfaces = 0;
             }
+        }
+        if (!vr::VRSystem()->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd)) {
+            if (!hmdDisconnected) {
+                hmdDisconnected = true;
+                clearStandbyInput();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        if (hmdDisconnected) {
+            hmdDisconnected = false;
+            noteWake(now);
+        }
+        if (now >= nextActivityCheck) {
+            nextActivityCheck = now + 300'000'000;
+            const auto activity = vr::VRSystem()->GetTrackedDeviceActivityLevel(vr::k_unTrackedDeviceIndex_Hmd);
+            if (activity == vr::k_EDeviceActivityLevel_Standby) hmdStandby = true;
+            else if (hmdStandby && activity == vr::k_EDeviceActivityLevel_UserInteraction) noteWake(now);
         }
         if (hand_calibration::InputPaused(calibrationRequest, calibrationStatus, now)) {
             if (!calibrationPaused) {
@@ -938,8 +978,13 @@ int main() {
                     const auto *hand = measured[i];
                     if (hand && hand->stereo && !hands.grip(i).down &&
                         hand->captureNs > calibrationEndedAt &&
-                        !PhysicalControllerBusy(poses, *hand, controllers, now))
-                        fingers[i] = {hand->id, hand->captureNs, Point(hand->p[8])};
+                        !PhysicalControllerBusy(poses, *hand, controllers, now)) {
+                        const V tip = Point(hand->p[8]);
+                        const V base = Point(hand->p[5]);
+                        const double extension = Length(tip - base);
+                        fingers[i] = {hand->id, hand->captureNs, tip,
+                                      extension >= 0.047 && extension > Length(Point(hand->p[7]) - base)};
+                    }
                 }
             } else if (touchingPanel) {
                 directTouch.Reset(fd);
