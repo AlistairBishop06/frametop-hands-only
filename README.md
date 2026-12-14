@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/5018c196-aec9-4d24-bae9-d963316f9b3a
 - **Gaze Assisted** lets you choose eye tracking or headset-centre aim. Pinch to click and turn your head to move floating windows. Eye tracking falls back to head aim when needed.
 - **Gestures** includes an optional two-fist hold to open or close the SteamVR menu.
 - **Calibrate hands** saves a personal fit for each hand and pauses hand input during capture. Use a controller to continue or cancel.
-- **Tracking backend** defaults to Automatic with the Quality preset. It uses local Quest 3 models when available and includes UmeTrack for noncommercial use. Mercury and Legacy provide fallbacks. [Model setup](hands/README.md#use-quest-3-or-umetrack-models)
+- **Tracking backend** defaults to bundled UmeTrack with the Quality preset. UmeTrack is available for noncommercial use. Quest 3 can use local model files. Mercury and Legacy provide fallbacks. [Model setup](hands/README.md#use-quest-3-or-umetrack-models)
 - **Hand Visuals** offers a gallery of hand models, eight colours, adjustable smoothing, and a visibility toggle.
 - **Pause During VR Games** automatically pauses tracking in supported local VR games.
 - **Advanced Options** previews tracking, camera, visual, and diagnostic settings before you save them.

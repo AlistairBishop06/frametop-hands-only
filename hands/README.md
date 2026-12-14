@@ -6,7 +6,7 @@
 
 ## Use Quest 3 or UmeTrack models
 
-Choose **Advanced Options → Tracking → Tracking backend**. New installs start with **Automatic** and the **Quality** preset. Automatic tries local Quest 3 weights, then UmeTrack, then Mercury and Legacy. The release includes UmeTrack's public research weights for noncommercial use. Choose **UmeTrack** to select it directly or **MediaPipe** to use the bundled MediaPipe backend. Existing installs retain their saved settings. If you previously chose **Quest 3**, select **Automatic** to use UmeTrack when local Quest 3 weights are unavailable. Set **Tracking cameras** to **Mono** for UmeFrame. It processes up to four synchronized mono cameras, with capture-time headset poses from FrameHands' SteamVR input helper when available. A colour-only camera configuration uses Mercury.
+Choose **Advanced Options → Tracking → Tracking backend**. New installs start with **UmeTrack** and the **Quality** preset. The release includes UmeTrack's public research weights for noncommercial use. **Automatic** tries local Quest 3 weights, then UmeTrack, then Mercury and Legacy. Existing installs retain their saved settings. To use the new default on an existing install, select **UmeTrack**. Set **Tracking cameras** to **Mono** for UmeFrame. It processes up to four synchronized mono cameras, with capture-time headset poses from FrameHands' SteamVR input helper when available. A colour-only camera configuration uses Mercury.
 
 FrameHands checks its model cache and the existing UmeFrame model folder at `~/.local/share/frame-hand-tracking/models/umetrack` before using the bundled UmeTrack weights. The folders below are for manually supplied models.
 
