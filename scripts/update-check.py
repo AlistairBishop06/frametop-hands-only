@@ -29,6 +29,7 @@ print("Retest Direct Touch in SteamVR settings, on the Store page, on floating w
 print("In Direct Touch mode, pinch from beyond touch range and verify the hand laser keeps the same angle before, during, and after the pinch.")
 print("Retest headset standby and system suspend. Verify the FrameHands watchdog refreshes the enabled hand services once, and check tracker and renderer rates if movement remains slow.")
 print("Retest the Steam taskbar popup, deep taps, both swipe directions, and the optional tap sound on the Frame's active audio output after SteamOS updates.")
+print("Retest the FrameHands dashboard and quick menu during repeated taps, slider drags, and quick-menu page changes. Verify the panels stay visible during updates.")
 print("Retest Interaction Mode switching, pinch clicks from either hand, and physical-controller handoff.")
 print("Retest Gaze Assisted on the Steam Store and floating window controls. Check that vrcmd --overlays lists Steam's menu and floating footer, the dot stays small, and the click lands on the dot.")
 print("Retest that the gaze beam stays out of view away from panels, and that floating windows follow head movement during a pinch and stay in place on release.")

@@ -3,6 +3,7 @@
 #include "touch_feedback.h"
 #include "../../config/interaction_mode.h"
 #include "../../config/quick_menu.h"
+#include "../../renderer/panel_texture.h"
 
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "../../dashboard/overlay_font.h"
@@ -45,10 +46,13 @@ struct QuickMenu::Panel {
     OverlayFont font;
     bool loaded = false, open = false, shown = false, dirty = true, returnToMain = false;
     int64_t lastAnchor = 0;
+    int64_t nextDraw = 0;
     V filteredPalm{};
     vr::VROverlayHandle_t overlay = vr::k_ulOverlayHandleInvalid;
     unsigned items = 0;
     QuickMenuClick click;
+    QuickMenuHover hoverFilter;
+    PanelTexture texture;
     FingertipContact touch;
     TouchFeedback feedback{"framehands.quick-touch"};
     std::optional<TouchPoint> ripple;
@@ -142,6 +146,7 @@ struct QuickMenu::Panel {
         }
         page = std::clamp(page, 0, std::max(0, static_cast<int>(rows.size()) - 1) / kPageSize);
         hover = -1;
+        hoverFilter = {};
         dirty = true;
     }
 
@@ -155,6 +160,7 @@ struct QuickMenu::Panel {
         if (shown) vr::VROverlay()->HideOverlay(overlay);
         shown = false;
         hover = -1;
+        hoverFilter = {};
         click = {};
         touch = {};
         ripple.reset();
@@ -206,7 +212,7 @@ struct QuickMenu::Panel {
         if (First() + Count() < int(rows.size())) button(508, kNext, "Next");
         if (!section && page == 0 && int(rows.size()) <= kPageSize)
             Text(24, FooterY() + 19, "Hold both fists again to close", 26, kMuted);
-        dirty = vr::VROverlay()->SetOverlayRaw(overlay, pixels.data(), kWidth, Height(), 4) != vr::VROverlayError_None;
+        dirty = !texture.Present(overlay, pixels.data(), kWidth, Height());
         return !dirty;
     }
 
@@ -332,6 +338,7 @@ void QuickMenu::Destroy() {
     panel_->feedback.Destroy();
     if (panel_->overlay != vr::k_ulOverlayHandleInvalid)
         vr::VROverlay()->DestroyOverlay(panel_->overlay);
+    panel_->texture.Reset();
 }
 
 void QuickMenu::RefreshSettings() {
@@ -372,6 +379,8 @@ QuickMenuFrame QuickMenu::Step(std::optional<V> palm, V viewer, const QuickMenuP
     const auto plane = palm ? QuickMenuPlane::AtHand(p.filteredPalm, viewer, kWidthMetres,
         kWidthMetres * p.Height() / kWidth) : std::nullopt;
     if (!plane) {
+        // A brief loss of the anchor is common when the other hand reaches across it.
+        if (p.shown && now - p.lastAnchor < 180'000'000) return {};
         p.Hide();
         if (now - p.lastAnchor > 1'250'000'000) Close();
         return {};
@@ -399,14 +408,16 @@ QuickMenuFrame QuickMenu::Step(std::optional<V> palm, V viewer, const QuickMenuP
         return ContactMarker{plane->center + plane->right * tip->u + plane->up * tip->v, plane->normal};
     };
     const int touching = contact.hover ? p.Hit(uv(*contact.hover)) : -1;
-    const int hover = contact.hover ? touching : aimed;
+    const int hover = p.hoverFilter.Update(contact.hover ? touching : aimed, now);
     p.dirty = p.dirty || p.hover != hover;
     p.hover = hover;
-    if (p.dirty && !p.Draw()) {
-        Close();
-        return {};
+    if (p.dirty && now >= p.nextDraw) {
+        // A failed present leaves the last valid image visible and retries next tick.
+        p.nextDraw = now + 20'000'000;
+        p.Draw();
     }
     if (!p.shown) {
+        if (p.dirty) return {};
         p.shown = vr::VROverlay()->ShowOverlay(p.overlay) == vr::VROverlayError_None;
         if (!p.shown) Close();
         return {};

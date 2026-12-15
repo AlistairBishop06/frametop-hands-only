@@ -423,6 +423,15 @@ static void CheckTwoFistMenu() {
 }
 
 static void CheckQuickMenu() {
+    QuickMenuHover hover;
+    const int64_t start = 1'000'000'000;
+    assert(hover.Update(0, start) == -1);
+    assert(hover.Update(0, start + 30'000'000) == 0);
+    assert(hover.Update(-1, start + 34'000'000) == 0);
+    assert(hover.Update(1, start + 44'000'000) == 0);
+    assert(hover.Update(0, start + 54'000'000) == 0);
+    assert(hover.Update(1, start + 64'000'000) == 0);
+    assert(hover.Update(1, start + 94'000'000) == 1);
     const V viewer{}, palm{0.2, -0.28, -0.55};
     const V movedBy{0.07, 0.04, -0.09};
     const auto plane = QuickMenuPlane::AtHand(palm, viewer, 0.30, 0.22).value();

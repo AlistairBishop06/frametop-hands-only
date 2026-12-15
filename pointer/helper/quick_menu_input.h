@@ -65,4 +65,20 @@ private:
     bool pinchReady_ = false;
 };
 
+class QuickMenuHover {
+public:
+    int Update(int hit, int64_t now) {
+        if (hit != candidate_) {
+            candidate_ = hit;
+            since_ = now;
+        }
+        if (now - since_ >= 30'000'000) shown_ = candidate_;
+        return shown_;
+    }
+
+private:
+    int candidate_ = -1, shown_ = -1;
+    int64_t since_ = 0;
+};
+
 }  // namespace pointer_pose

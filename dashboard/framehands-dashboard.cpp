@@ -7,6 +7,7 @@
 #include "../config/interaction_mode.h"
 #include "../config/quick_menu.h"
 #include "../config/dashboard_touch.h"
+#include "../renderer/panel_texture.h"
 #include "advanced_options.h"
 #include "game_scene.h"
 #include <algorithm>
@@ -1158,15 +1159,20 @@ int main(int argc, char **argv) {
         automaticUpdateStatus = false;
         if (updateStatus != "RESTART HEADSET") updateStatus = "CHECK FOR UPDATES";
     };
-    auto redraw = [&] {
+    PanelTexture panelTexture;
+    bool redrawPending = true;
+    auto redraw = [&] { redrawPending = true; };
+    auto present = [&] {
+        if (!redrawPending) return;
         Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+        redrawPending = !panelTexture.Present(mainOverlay, pixels.data(), W, H);
     };
-    redraw();
+    present();
     // Opening FrameHands from + selects this panel immediately.
     vr::VROverlay()->ShowDashboard("framehands.dashboard");
     bool running = true;
     bool wasActive = false;
+    std::optional<std::chrono::steady_clock::time_point> hiddenSince;
     bool directPressed = false;
     float lastDirectX = 0, lastDirectY = 0;
     auto lastDirectEvent = next;
@@ -1230,9 +1236,8 @@ int main(int argc, char **argv) {
                 break;
             }
             if (event.eventType == vr::VREvent_OverlayHidden && wasActive) {
-                // Leaving this panel removes it from the dashboard tab bar.
-                running = false;
-                break;
+                if (!hiddenSince) hiddenSince = std::chrono::steady_clock::now();
+                continue;
             }
             if (advancedRate && event.eventType == vr::VREvent_MouseMove) {
                 const int value = RateAt(event.data.mouse.x);
@@ -1254,8 +1259,7 @@ int main(int argc, char **argv) {
                     smoothness = value;
                     if (std::chrono::steady_clock::now() >= nextSliderDraw) {
                         nextSliderDraw = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
-                        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                        redraw();
                     }
                 }
             }
@@ -1269,8 +1273,7 @@ int main(int argc, char **argv) {
                     _exit(127);
                 }
                 busy = child > 0; failed = child < 0;
-                Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                redraw();
             }
             if (event.eventType == vr::VREvent_MouseButtonDown && !busy) {
                 const float x = event.data.mouse.x;
@@ -1379,8 +1382,7 @@ int main(int argc, char **argv) {
                         busy = child > 0;
                         failed = child < 0;
                     }
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (calibration.open || kCalibration.Contains(x, y)) {
@@ -1394,8 +1396,7 @@ int main(int argc, char **argv) {
                         else if (tutorial == TutorialStep::Off && !calibration.token && calibration.HasProfile())
                             calibration.Start("reset");
                     }
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (kAdvanced.Contains(x, y) && advanced.StartingAllowed()) {
@@ -1442,8 +1443,7 @@ int main(int argc, char **argv) {
                             _exit(127);
                         }
                         busy = child > 0; failed = child < 0;
-                        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                        redraw();
                     }
                     continue;
                 }
@@ -1457,8 +1457,7 @@ int main(int argc, char **argv) {
                             _exit(127);
                         }
                         busy = child > 0; failed = child < 0;
-                        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                        redraw();
                     }
                     continue;
                 }
@@ -1482,8 +1481,7 @@ int main(int argc, char **argv) {
                     }
                     updateChild = child > 0;
                     busy = child > 0; failed = child < 0;
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 // Slider changes are committed on mouse-up, not on every move.
@@ -1491,8 +1489,7 @@ int main(int argc, char **argv) {
                     sliding = true;
                     smoothness = SmoothnessAt(x);
                     nextSliderDraw = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (kVisuals.Contains(x, y)) {
@@ -1504,8 +1501,7 @@ int main(int argc, char **argv) {
                         _exit(127);
                     }
                     busy = child > 0; failed = child < 0;
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 const auto interaction = std::find_if(std::begin(kInteractionOptions), std::end(kInteractionOptions),
@@ -1518,8 +1514,7 @@ int main(int argc, char **argv) {
                         _exit(127);
                     }
                     busy = child > 0; failed = child < 0;
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (kGamePause.Contains(x, y)) {
@@ -1530,8 +1525,7 @@ int main(int argc, char **argv) {
                         _exit(127);
                     }
                     busy = child > 0; failed = child < 0;
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (!kTracking.Contains(x, y)) continue;
@@ -1544,8 +1538,7 @@ int main(int argc, char **argv) {
                 }
                 busy = child > 0;
                 failed = child < 0;
-                Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                redraw();
             }
         }
         while (vr::VRSystem()->PollNextEvent(&event, sizeof event)) {
@@ -1556,7 +1549,9 @@ int main(int argc, char **argv) {
                 event.eventType == vr::VREvent_OverlayClosed) running = false;
         }
         if (vr::VROverlay()->IsActiveDashboardOverlay(mainOverlay)) wasActive = true;
-        if (!running) break;
+        if (hiddenSince && vr::VROverlay()->IsOverlayVisible(mainOverlay)) hiddenSince.reset();
+        if (!running || (hiddenSince && std::chrono::steady_clock::now() - *hiddenSince >=
+                         std::chrono::milliseconds(160))) break;
         if (touchButton && std::chrono::steady_clock::now() >= releaseFeedback) {
             touchButton.reset();
             redraw();
@@ -1602,8 +1597,7 @@ int main(int argc, char **argv) {
                 handColour = HandColour();
                 handModel = HandModel();
                 refreshUpdateChannel(UpdateChannel());
-                Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                redraw();
             }
         }
         if (std::chrono::steady_clock::now() >= next && !busy) {
@@ -1633,8 +1627,7 @@ int main(int argc, char **argv) {
                 handColour = currentColour;
                 handModel = currentModel;
                 refreshUpdateChannel(currentChannel);
-                Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                redraw();
             }
         }
         if (updateCheck > 0) {
@@ -1652,8 +1645,7 @@ int main(int argc, char **argv) {
                              (automaticUpdateStatus || updateStatus == "CHECK FOR UPDATES"))) {
                             updateStatus = result;
                             automaticUpdateStatus = true;
-                            Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                            vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                            redraw();
                         }
                     }
                 }
@@ -1673,6 +1665,7 @@ int main(int argc, char **argv) {
             updateCheck = CheckForNewRelease(checkChannel, checkOutput);
             nextUpdateCheck = std::chrono::steady_clock::now() + kUpdateCheckInterval;
         }
+        present();
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (updateCheck > 0) {
@@ -1682,6 +1675,7 @@ int main(int argc, char **argv) {
     calibration.End();
     vr::VROverlay()->DestroyOverlay(mainOverlay);
     vr::VROverlay()->DestroyOverlay(thumb);
+    panelTexture.Reset();
     vr::VR_Shutdown();
     return 0;
 }

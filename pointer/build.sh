@@ -11,7 +11,9 @@ python3 touch-sound.py build/touch.wav
   -static-libstdc++ -static-libgcc -Wall -Wno-unused-parameter -Ibuild/include \
   -o build/driver_fh_pointer.so driver/driver_fh_pointer.cpp -lpthread
 read -r -a openvr_libs <<< "$OPENVR_LIBS"
+read -r -a gbm_flags <<< "$(pkg-config --cflags --libs gbm libdrm)"
 "$cxx" -std=c++17 -O2 -Wall -Ibuild/include -I../renderer \
   -o build/fh-input helper/fh-input.cpp helper/quick_menu.cpp helper/direct_touch.cpp helper/touch_feedback.cpp \
-  helper/touch_audio.cpp ../renderer/handcut.cpp "${openvr_libs[@]}" -lpthread -ldl
+  helper/touch_audio.cpp ../renderer/handcut.cpp ../renderer/panel_texture.cpp ../renderer/rendernode.cpp \
+  "${openvr_libs[@]}" "${gbm_flags[@]}" -lpthread -ldl
 strip --strip-unneeded build/driver_fh_pointer.so build/fh-input
