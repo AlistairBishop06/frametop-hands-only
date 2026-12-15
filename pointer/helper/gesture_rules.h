@@ -9,7 +9,7 @@ public:
     bool Step(int64_t captureNs, int64_t now, uint32_t left, uint32_t right,
               bool leftClosed, bool rightClosed, bool canToggle) {
         constexpr int64_t kMaxGapNs = 180'000'000;
-        constexpr int64_t kHoldNs = 300'000'000;
+        constexpr int64_t kHoldNs = 1'000'000'000;
         if (!left || !right || left == right || captureNs <= 0 || now - captureNs > kMaxGapNs) {
             heldSince_ = 0;
             return false;

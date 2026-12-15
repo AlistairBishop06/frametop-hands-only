@@ -5,6 +5,9 @@
 #include "../config/hand_calibration.h"
 #include "../config/tracking_rate.h"
 #include "../config/interaction_mode.h"
+#include "../config/quick_menu.h"
+#include "../config/dashboard_touch.h"
+#include "../renderer/panel_texture.h"
 #include "advanced_options.h"
 #include "game_scene.h"
 #include <algorithm>
@@ -29,7 +32,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #define STB_TRUETYPE_IMPLEMENTATION
-#include "assets/stb_truetype.h"
+#include "overlay_font.h"
 
 namespace {
 using framehands::InteractionMode;
@@ -54,7 +57,8 @@ constexpr Box kAdvancedSave{972, 1442, 1224, 1522};
 constexpr Box kGazeField{768, 572, 1192, 612};
 constexpr Box kGazeHead{768, 616, 1192, 670};
 constexpr Box kGazeEyes{768, 670, 1192, 724};
-constexpr Box kTwoFistMenu{56, 190, 1224, 355};
+constexpr Box kTwoFistMenu{56, 190, 1224, 408};
+constexpr Box kQuickMenuOptions{56, 432, 1224, 526};
 constexpr Box kCalibrationStart{88, 820, 550, 900};
 constexpr Box kCalibrationReset{624, 820, 1192, 900};
 constexpr Box kCalibrationCard{56, 184, 1224, 934};
@@ -79,6 +83,8 @@ constexpr Box kDev{986, 1306, 1188, 1370};
 constexpr Box kUpdate{844, 1425, 1192, 1501};
 constexpr auto kUpdateCheckInterval = std::chrono::minutes(15);
 constexpr int kSliderLeft = 88, kSliderRight = 1192;
+std::optional<Box> touchButton;
+int touchPage = -1;
 std::vector<uint8_t> pixels(W * H * 4);
 std::string updateStatus = "CHECK FOR UPDATES";
 bool automaticUpdateStatus = false;
@@ -94,16 +100,11 @@ constexpr const char *kColourNames[] = {"red", "orange", "yellow", "green", "blu
 constexpr RGB kColourSwatches[] = {{226, 98, 93}, {240, 159, 80}, {235, 207, 95}, {109, 185, 131},
                                    {101, 159, 223}, {171, 128, 203}, {11, 17, 19}, {241, 245, 245}};
 
-std::vector<uint8_t> fontBytes;
-stbtt_fontinfo fontInfo{};
-bool fontReady = false;
+OverlayFont font;
 void LoadFont() {
     const auto path = std::filesystem::read_symlink("/proc/self/exe")
         .parent_path().parent_path() / "assets/InterVariable.ttf";
-    std::ifstream file(path, std::ios::binary);
-    fontBytes.assign(std::istreambuf_iterator<char>(file), {});
-    fontReady = !fontBytes.empty() && stbtt_InitFont(&fontInfo, fontBytes.data(), 0);
-    if (!fontReady) std::cerr << "framehands-dashboard: Inter font unavailable: " << path << '\n';
+    if (!font.Load(path)) std::cerr << "framehands-dashboard: Inter font unavailable: " << path << '\n';
 }
 // Retained only as a fallback if the packaged font is unavailable.
 const uint8_t *Glyph(char c) {
@@ -180,32 +181,13 @@ void Circle(int cx, int cy, int radius, RGB c) {
             }
 }
 void TextAt(int x0, int y, const std::string &s, int size, RGB c) {
-    if (fontReady) {
-        const float scale = stbtt_ScaleForPixelHeight(&fontInfo, float(size));
-        int ascent = 0, descent = 0, gap = 0;
-        stbtt_GetFontVMetrics(&fontInfo, &ascent, &descent, &gap);
-        const int baseline = y + int(std::lround(ascent * scale));
-        float pen = float(x0);
-        for (size_t k = 0; k < s.size(); ++k) {
-            const unsigned char ch = static_cast<unsigned char>(s[k]);
-            int bw = 0, bh = 0, ox = 0, oy = 0;
-            unsigned char *bitmap = stbtt_GetCodepointBitmap(&fontInfo, 0, scale, ch, &bw, &bh, &ox, &oy);
-            for (int row = 0; row < bh; ++row) for (int col = 0; col < bw; ++col) {
-                const int px = int(std::lround(pen)) + ox + col, py = baseline + oy + row;
-                if (px < 0 || px >= W || py < 0 || py >= H) continue;
-                const int alpha = bitmap[row * bw + col];
-                const size_t at = size_t((py * W + px) * 4);
-                pixels[at] = uint8_t((pixels[at] * (255 - alpha) + c.r * alpha) / 255);
-                pixels[at + 1] = uint8_t((pixels[at + 1] * (255 - alpha) + c.g * alpha) / 255);
-                pixels[at + 2] = uint8_t((pixels[at + 2] * (255 - alpha) + c.b * alpha) / 255);
-            }
-            stbtt_FreeBitmap(bitmap, nullptr);
-            int advance = 0, bearing = 0;
-            stbtt_GetCodepointHMetrics(&fontInfo, ch, &advance, &bearing);
-            pen += advance * scale;
-        }
-        return;
-    }
+    if (font.Draw(x0, y, s, size, [&](int x, int y, int alpha) {
+        if (x < 0 || x >= W || y < 0 || y >= H) return;
+        const auto at = size_t((y * W + x) * 4);
+        pixels[at] = uint8_t((pixels[at] * (255 - alpha) + c.r * alpha) / 255);
+        pixels[at + 1] = uint8_t((pixels[at + 1] * (255 - alpha) + c.g * alpha) / 255);
+        pixels[at + 2] = uint8_t((pixels[at + 2] * (255 - alpha) + c.b * alpha) / 255);
+    })) return;
     for (size_t k = 0; k < s.size(); ++k) {
         const uint8_t *p = Glyph(s[k]);
         for (int r = 0; r < 7; ++r)
@@ -279,8 +261,7 @@ void PaintHandModels(bool busy, bool failed) {
     }
 }
 std::filesystem::path UpdateStatusFile() {
-    const char *home = std::getenv("HOME");
-    return std::filesystem::path(home ? home : "/nonexistent") / ".cache/framehands/update-status";
+    return hand_calibration::Runtime() / "update-status";
 }
 void ReadUpdateStatus() {
     std::ifstream in(UpdateStatusFile());
@@ -440,13 +421,14 @@ struct CalibrationPanel {
     }
 } calibration;
 
-bool gesturesOpen = false, twoFistMenu = false;
+bool gesturesOpen = false, twoFistMenu = false, quickOptionsOpen = false;
+unsigned quickItems = 0;
 bool gazeDropdown = false;
 GazeSource gazeSource = GazeSource::Eyes;
 AdvancedOptions advanced;
 std::optional<int> advancedRate;
 
-enum class TutorialStep { Off, Welcome, Tracking, Calibration, Options, Smoothness, Colour, Models, Done };
+enum class TutorialStep { Off, Welcome, Tracking, Calibration, Options, Smoothness, Colour, Models, QuickMenu, Done };
 TutorialStep tutorial = TutorialStep::Off;
 
 std::filesystem::path TutorialMarker() {
@@ -525,6 +507,10 @@ void PaintAdvanced() {
         }
         if (option.key == "PERFORMANCE" && !value.empty())
             value[0] = char(std::toupper(static_cast<unsigned char>(value[0])));
+        if (option.key == framehands::kQuickMenuHandKey) {
+            TextAt(84, box.y0 + 48, "Use your other hand to select.", 20, muted);
+            value = framehands::QuickMenuAnchorSide(value) == 0 ? "Left hand" : "Right hand";
+        }
         if (value.empty()) value = "Default";
         if (choices.size() == 2 && (value == "0" || value == "1")) value = value == "1" ? "On" : "Off";
         if (value.size() > 30) value = value.substr(0, 27) + "...";
@@ -558,16 +544,45 @@ void PaintAdvanced() {
     TextAt(1050, 1462, "Save", 28, teal);
 }
 
-void PaintGestures() {
-    const RGB ink{241,245,245}, muted{171,185,189};
+void PaintGestures(bool failed) {
+    const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
     TextAt(56, 49, "Gestures", 46, ink);
     RoundRect(kClose, 20, {39,49,55});
     TextAt(1172, 65, "x", 48, ink);
     RoundRect(kTwoFistMenu, 24, {26,34,39});
-    TextAt(88, 218, "Two-fist SteamVR menu", 32, ink);
-    TextAt(88, 268, "Make a fist with both hands and hold for around 1 second to open or close the menu.", 24, muted);
-    TextAt(88, 310, "Open both hands before repeating.", 22, muted);
+    TextAt(88, 218, "Two-fist quick menu", 32, ink);
+    TextAt(88, 272, "Make a fist with both hands and hold for around 1 second.", 25, muted);
+    TextAt(88, 307, framehands::ReadQuickMenuAnchorSide() == 0
+        ? "The menu follows your left hand. Use your right hand to select."
+        : "The menu follows your right hand. Use your left hand to select.", 25, muted);
+    TextAt(88, 342, "Open both hands, then repeat the gesture to close the menu.", 25, muted);
     Toggle(1048, 213, twoFistMenu);
+    RoundRect(kQuickMenuOptions, 20, {39,49,55});
+    TextAt(88, 456, "Quick menu options", 32, ink);
+    TextAt(1156, 454, ">", 36, teal);
+    if (failed) TextAt(56, 550, "Could not change the gesture setting.", 26, {244,190,105});
+}
+
+Box QuickOptionBox(size_t row) {
+    const int y = 186 + static_cast<int>(row) * 112;
+    return {56, y, 1224, y + 98};
+}
+
+void PaintQuickOptions(bool failed) {
+    const RGB ink{241,245,245}, muted{171,185,189}, teal{113,215,197};
+    TextAt(56, 49, "Quick menu options", 46, ink);
+    TextAt(56, 112, "Choose which controls appear in the quick menu.", 26, muted);
+    RoundRect(kClose, 20, {39,49,55});
+    TextAt(1168, 74, "<", 38, teal);
+    for (size_t i = 0; i < std::size(framehands::kQuickOptions); ++i) {
+        const auto &option = framehands::kQuickOptions[i];
+        const Box box = QuickOptionBox(i);
+        RoundRect(box, 18, {26,34,39});
+        TextAt(88, box.y0 + 12, option.label, 30, ink);
+        TextAt(88, box.y0 + 52, option.description, 23, muted);
+        Toggle(1048, box.y0 + 17, quickItems & framehands::QuickBit(option.control));
+    }
+    if (failed) TextAt(56, 1320, "Could not save the quick menu options.", 26, {244,190,105});
 }
 
 void PaintCalibration(bool tracking, bool paused) {
@@ -692,7 +707,8 @@ void PaintDashboard(bool enabled, bool visuals, InteractionMode mode, bool gameP
         return;
     }
     if (gesturesOpen) {
-        PaintGestures();
+        if (quickOptionsOpen) PaintQuickOptions(failed);
+        else PaintGestures(failed);
         return;
     }
     TextAt(56, 49, "FrameHands", 46, ink);
@@ -787,6 +803,8 @@ void PaintDashboard(bool enabled, bool visuals, InteractionMode mode, bool gameP
     Rect(88, 1396, 1192, 1397, {52,65,71});
     const std::string title = failed ? "Update failed" : available ? "Update available" :
         updateStatus == "CHECKING" ? "Checking for updates" :
+        updateStatus == "DOWNLOADING" ? "Downloading update" :
+        updateStatus == "INSTALLING" ? "Installing update" :
         updateStatus.rfind("ERROR", 0) == 0 ? "Update check failed" :
         updateStatus == "RESTART HEADSET" ? "Restart headset" : "No update available";
     TextAt(88, 1423, title, 28, ink);
@@ -861,6 +879,15 @@ std::optional<TutorialCard> TutorialContent(bool enabled, bool busy, bool failed
                 handModels.empty() ? "The model gallery is unavailable." :
                 "Open Hand models to preview the styles. Select one to apply it.",
                 "You can change the model and colour whenever you like."};
+        case TutorialStep::QuickMenu:
+            if (quickOptionsOpen) return std::nullopt;
+            if (!gesturesOpen)
+                return TutorialCard{510, kGestures, "Keep controls on your hand",
+                    "Open Gestures to turn on the two-fist quick menu.",
+                    "Choose which hand holds the menu in Advanced Options > Pointer."};
+            return TutorialCard{580, Box{56, 190, 1224, 526}, "Try the two-fist quick menu",
+                "Hold both fists for a second, then select with your free hand.",
+                "Open both hands, then hold both fists again to close the menu."};
         case TutorialStep::Done:
             return TutorialCard{623, {}, "You're ready",
                 "Explore Gestures for shortcuts and Advanced Options for finer control.",
@@ -895,7 +922,8 @@ void PaintTutorial(const TutorialCard &card) {
     RoundRect({108, y, 1172, y + 310}, 24, {82,120,111});
     RoundRect({111, y + 3, 1169, y + 307}, 21, {22,34,38});
     const std::string label = tutorial == TutorialStep::Welcome || tutorial == TutorialStep::Done ? "GETTING STARTED" :
-        "STEP " + std::to_string(int(tutorial) - int(TutorialStep::Tracking) + 1) + " OF 6";
+        "STEP " + std::to_string(int(tutorial) - int(TutorialStep::Tracking) + 1) +
+        " OF " + std::to_string(int(TutorialStep::Done) - int(TutorialStep::Tracking));
     TextAt(148, y + 25, label, 21, teal);
     TextAt(148, y + 61, card.title, 41, ink);
     TextAt(148, y + 122, card.first, 26, muted);
@@ -912,9 +940,56 @@ void PaintTutorial(const TutorialCard &card) {
     }
 }
 
+int TouchPage() {
+    return (int(tutorial) << 8) | (modelGalleryOpen ? 1 : advanced.open ? 16 + int(advanced.tab) :
+        calibration.open ? 2 : quickOptionsOpen ? 3 : gesturesOpen ? 4 : 0);
+}
+
 void Paint(bool enabled, bool visuals, InteractionMode mode, bool gamePause, int smoothness, bool busy, bool failed) {
     PaintDashboard(enabled, visuals, mode, gamePause, smoothness, busy, failed);
     if (auto card = TutorialContent(enabled, busy, failed)) PaintTutorial(*card);
+    if (touchButton && touchPage == TouchPage()) {
+        const auto b = *touchButton;
+        for (int y = b.y0 + 3; y < b.y1 - 3; ++y) for (int x = b.x0 + 3; x < b.x1 - 3; ++x) {
+            const auto i = size_t((y * W + x) * 4);
+            for (int c = 0; c < 3; ++c) pixels[i + c] = uint8_t(pixels[i + c] * 0.85f);
+        }
+        RoundRect({b.x0 + 12, b.y1 - 6, b.x1 - 12, b.y1 - 3}, 2, {113,215,197});
+    }
+}
+
+std::optional<Box> TouchButtonAt(float x, float y, bool enabled, bool failed) {
+    if (auto card = TutorialContent(enabled, false, failed)) {
+        if (card->Primary().Contains(x, y)) return card->Primary();
+        if (card->Skip().Contains(x, y)) return card->Skip();
+        if (!card->focus || !card->focus->Contains(x, y)) return {};
+    }
+    if (kClose.Contains(x, y)) return kClose;
+    if (modelGalleryOpen) {
+        for (size_t i = 0; i < handModels.size(); ++i) if (HandModelBox(i).Contains(x, y)) return HandModelBox(i);
+        return {};
+    }
+    if (gesturesOpen) {
+        if (quickOptionsOpen) {
+            for (size_t i = 0; i < std::size(framehands::kQuickOptions); ++i)
+                if (QuickOptionBox(i).Contains(x, y)) return QuickOptionBox(i);
+        } else for (auto box : {kTwoFistMenu, kQuickMenuOptions}) if (box.Contains(x, y)) return box;
+        return {};
+    }
+    if (calibration.open) {
+        for (auto box : {kCalibrationStart, kCalibrationReset}) if (box.Contains(x, y)) return box;
+        return {};
+    }
+    if (advanced.open) {
+        for (auto box : {kAdvancedReset, kAdvancedCancel, kAdvancedSave}) if (box.Contains(x, y)) return box;
+        const auto rows = advanced.Rows();
+        for (size_t i = 0; i < rows.size(); ++i) if (AdvancedValueBox(i).Contains(x, y)) return AdvancedValueBox(i);
+        return {};
+    }
+    for (auto box : {kTracking, kVisuals, kGamePause, kAdvanced, kCalibration, kGestures, kHandModels, kStable, kDev, kUpdate})
+        if (box.Contains(x, y)) return box;
+    for (const auto &option : kInteractionOptions) if (option.box.Contains(x, y)) return option.box;
+    return {};
 }
 
 enum class TutorialClick { Pass, Ignore, Redraw };
@@ -928,6 +1003,7 @@ TutorialClick HandleTutorialClick(float x, float y, bool enabled, bool sliding, 
     if (skip || (card->action && card->Primary().Contains(x, y))) {
         calibration.End();
         calibration.open = false;
+        gesturesOpen = quickOptionsOpen = false;
         gazeDropdown = false;
         failed = false;
         if (skip || tutorial == TutorialStep::Done) FinishTutorial();
@@ -1033,6 +1109,7 @@ int main(int argc, char **argv) {
                   << int(clickStabilization) << '\n';
     vr::HmdVector2_t mouseScale{}; mouseScale.v[0] = W; mouseScale.v[1] = H;
     vr::VROverlay()->SetOverlayMouseScale(mainOverlay, &mouseScale);
+    dashboard_touch::Receiver touchInput;
     // Match the panel's hand mark without an external image dependency.
     std::array<uint8_t, 64*64*4> thumbnail{};
     for (int y = 0; y < 64; ++y) for (int x = 0; x < 64; ++x) {
@@ -1050,23 +1127,21 @@ int main(int argc, char **argv) {
         thumbnail[i+3] = 255;
     }
     vr::VROverlay()->SetOverlayRaw(thumb, thumbnail.data(), 64, 64, 4);
-    std::signal(SIGPIPE, SIG_IGN); // a failed updater must not terminate the panel
-
     bool enabled = Enabled(), visuals = VisualsEnabled();
     InteractionMode mode = ReadInteractionMode();
     gazeSource = ReadGazeSource();
     twoFistMenu = TwoFistMenuEnabled();
+    quickItems = framehands::ReadQuickItems();
     bool gamePause = GamePauseEnabled(), pausedState = GamePaused(), busy = false, failed = false;
     int smoothness = Smoothness();
     handColour = HandColour();
     LoadHandModels();
     handModel = HandModel();
     updateChannel = UpdateChannel();
-    bool sliding = false, updateChild = false, modelChild = false, awaitingPassword = false;
+    bool sliding = false, updateChild = false, modelChild = false;
     bool replayAfterCancel = false;
     std::error_code markerError;
     if (!std::filesystem::exists(TutorialMarker(), markerError)) tutorial = TutorialStep::Welcome;
-    std::string updateVersion;
     pid_t child = -1;
     pid_t updateCheck = -1;
     int checkOutput = -1;
@@ -1074,6 +1149,8 @@ int main(int argc, char **argv) {
     auto next = std::chrono::steady_clock::now();
     auto nextSliderDraw = next;
     auto nextUpdateCheck = next;
+    ReadUpdateStatus();
+    bool waitingForUpdate = updateStatus == "DOWNLOADING" || updateStatus == "INSTALLING";
     auto refreshUpdateChannel = [&](const std::string &channel) {
         if (channel == updateChannel) return;
         updateChannel = channel;
@@ -1082,85 +1159,71 @@ int main(int argc, char **argv) {
         automaticUpdateStatus = false;
         if (updateStatus != "RESTART HEADSET") updateStatus = "CHECK FOR UPDATES";
     };
-    auto redraw = [&] {
+    PanelTexture panelTexture;
+    bool redrawPending = true;
+    auto redraw = [&] { redrawPending = true; };
+    auto present = [&] {
+        if (!redrawPending) return;
         Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+        redrawPending = !panelTexture.Present(mainOverlay, pixels.data(), W, H);
     };
-    redraw();
+    present();
     // Opening FrameHands from + selects this panel immediately.
     vr::VROverlay()->ShowDashboard("framehands.dashboard");
     bool running = true;
     bool wasActive = false;
-    auto keyboardEvent = [&](uint32_t type) {
-        if (!advanced.editing.empty()) {
-            if (type == vr::VREvent_KeyboardDone) {
-                char value[513]{};
-                const auto length = vr::VROverlay()->GetKeyboardText(value, sizeof value);
-                value[sizeof value - 1] = 0;
-                if (length <= sizeof value && !std::strpbrk(value, "\r\n\t"))
-                    advanced.QueuePreview(advanced.editing, value);
-                else
-                    advanced.error = "Enter a single line of up to 512 characters.";
-            }
-            advanced.editing.clear();
-            redraw();
-            return;
+    std::optional<std::chrono::steady_clock::time_point> hiddenSince;
+    bool directPressed = false;
+    float lastDirectX = 0, lastDirectY = 0;
+    auto lastDirectEvent = next;
+    auto releaseFeedback = next;
+    auto pollTouch = [&](vr::VREvent_t &event) {
+        dashboard_touch::Event contact{};
+        while (touchInput.Read(contact)) {
+            if (!vr::VROverlay()->IsActiveDashboardOverlay(mainOverlay) || mode != InteractionMode::Touch ||
+                hand_calibration::InputPaused(hand_calibration::Runtime() / "hand-calibration-request",
+                                              hand_calibration::Runtime() / "hand-calibration-status",
+                                              hand_calibration::Now())) continue;
+            if (contact.phase == dashboard_touch::Phase::Down && directPressed) continue;
+            if (contact.phase != dashboard_touch::Phase::Down && !directPressed) continue;
+            lastDirectEvent = std::chrono::steady_clock::now();
+            lastDirectX = contact.x * W;
+            lastDirectY = (1 - contact.y) * H;
+            directPressed = contact.phase != dashboard_touch::Phase::Up;
+            event = {};
+            event.eventType = contact.phase == dashboard_touch::Phase::Down ? vr::VREvent_MouseButtonDown :
+                contact.phase == dashboard_touch::Phase::Up ? vr::VREvent_MouseButtonUp : vr::VREvent_MouseMove;
+            event.data.mouse = {lastDirectX, lastDirectY, vr::VRMouseButton_Left, 0};
+            return true;
         }
-        if (!awaitingPassword) return;
-        if (type == vr::VREvent_KeyboardClosed || type == vr::VREvent_KeyboardClosed_Global) {
-            awaitingPassword = false;
-            updateStatus = "UPDATE CANCELLED";
-        } else if (type == vr::VREvent_KeyboardDone) {
-            awaitingPassword = false;
-            char password[128]{};
-            const uint32_t length = vr::VROverlay()->GetKeyboardText(password, sizeof password);
-            password[sizeof password - 1] = 0;
-            if (!length || length > sizeof password || !password[0] ||
-                std::strchr(password, '\n') || std::strchr(password, '\r')) {
-                updateStatus = "PASSWORD REQUIRED";
-            } else {
-                int auth[2];
-                if (pipe(auth) != 0) {
-                    updateStatus = "UPDATE ERROR";
-                } else {
-                    child = fork();
-                    if (child == 0) {
-                        close(auth[1]);
-                        if (auth[0] != 3 && dup2(auth[0], 3) < 0) _exit(127);
-                        if (auth[0] != 3) close(auth[0]);
-                        setenv("FRAMEHANDS_SUDO_FD", "3", 1);
-                        const std::string updater = Updater().string();
-                        execlp("python3", "python3", updater.c_str(), "install", updateVersion.c_str(), (char *)nullptr);
-                        _exit(127);
-                    }
-                    close(auth[0]);
-                    if (child > 0) {
-                        const size_t count = std::strlen(password);
-                        // Two setcap calls may need authentication: the new
-                        // broker and removal of capabilities on the old one.
-                        for (int i = 0; i < 2; ++i) {
-                            if (write(auth[1], password, count) != ssize_t(count) ||
-                                write(auth[1], "\n", 1) != 1) break;
-                        }
-                        updateChild = busy = true;
-                        failed = false;
-                        updateStatus = "DOWNLOADING";
-                    } else {
-                        updateStatus = "UPDATE ERROR";
-                        failed = true;
-                    }
-                    close(auth[1]);
-                }
-            }
-            volatile char *wipe = password;
-            for (size_t i = 0; i < sizeof password; ++i) wipe[i] = 0;
-        } else return;
-        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+        if (directPressed && std::chrono::steady_clock::now() - lastDirectEvent > std::chrono::milliseconds(280)) {
+            directPressed = false;
+            event = {};
+            event.eventType = vr::VREvent_MouseButtonUp;
+            event.data.mouse = {lastDirectX, lastDirectY, vr::VRMouseButton_Left, 0};
+            return true;
+        }
+        return false;
+    };
+    auto keyboardEvent = [&](uint32_t type) {
+        if (advanced.editing.empty()) return;
+        if (type == vr::VREvent_KeyboardDone) {
+            char value[513]{};
+            const auto length = vr::VROverlay()->GetKeyboardText(value, sizeof value);
+            value[sizeof value - 1] = 0;
+            if (length <= sizeof value && !std::strpbrk(value, "\r\n\t"))
+                advanced.QueuePreview(advanced.editing, value);
+            else
+                advanced.error = "Enter a single line of up to 512 characters.";
+        }
+        advanced.editing.clear();
+        redraw();
     };
     while (running) {
         vr::VREvent_t event{};
-        while (running && vr::VROverlay()->PollNextOverlayEvent(mainOverlay, &event, sizeof event)) {
+        bool directEvent = false;
+        while (running && ((directEvent = pollTouch(event)) ||
+                           vr::VROverlay()->PollNextOverlayEvent(mainOverlay, &event, sizeof event))) {
             if (event.eventType == vr::VREvent_KeyboardDone ||
                 event.eventType == vr::VREvent_KeyboardClosed ||
                 event.eventType == vr::VREvent_KeyboardClosed_Global) {
@@ -1173,9 +1236,8 @@ int main(int argc, char **argv) {
                 break;
             }
             if (event.eventType == vr::VREvent_OverlayHidden && wasActive) {
-                // Leaving this panel removes it from the dashboard tab bar.
-                running = false;
-                break;
+                if (!hiddenSince) hiddenSince = std::chrono::steady_clock::now();
+                continue;
             }
             if (advancedRate && event.eventType == vr::VREvent_MouseMove) {
                 const int value = RateAt(event.data.mouse.x);
@@ -1197,8 +1259,7 @@ int main(int argc, char **argv) {
                     smoothness = value;
                     if (std::chrono::steady_clock::now() >= nextSliderDraw) {
                         nextSliderDraw = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
-                        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                        redraw();
                     }
                 }
             }
@@ -1212,12 +1273,19 @@ int main(int argc, char **argv) {
                     _exit(127);
                 }
                 busy = child > 0; failed = child < 0;
-                Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                redraw();
             }
             if (event.eventType == vr::VREvent_MouseButtonDown && !busy) {
                 const float x = event.data.mouse.x;
                 const float y = H - event.data.mouse.y; // GL mouse coordinates are bottom-left.
+                if (directEvent) {
+                    touchButton = TouchButtonAt(x, y, enabled, failed);
+                    touchPage = TouchPage();
+                    if (touchButton) {
+                        releaseFeedback = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+                        redraw();
+                    }
+                }
                 const auto tutorialClick = HandleTutorialClick(x, y, enabled, sliding, failed);
                 if (tutorialClick == TutorialClick::Redraw) redraw();
                 if (tutorialClick != TutorialClick::Pass) continue;
@@ -1285,8 +1353,25 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (gesturesOpen || (!calibration.open && kGestures.Contains(x, y))) {
-                    if (!gesturesOpen) gesturesOpen = true;
-                    else if (kClose.Contains(x, y)) gesturesOpen = false;
+                    if (!gesturesOpen) gesturesOpen = true, failed = false;
+                    else if (quickOptionsOpen) {
+                        if (kClose.Contains(x, y)) quickOptionsOpen = false, failed = false;
+                        else for (size_t i = 0; i < std::size(framehands::kQuickOptions); ++i) {
+                            if (!QuickOptionBox(i).Contains(x, y)) continue;
+                            const auto &option = framehands::kQuickOptions[i];
+                            const auto value = framehands::SerializeQuickItems(quickItems ^ framehands::QuickBit(option.control));
+                            child = fork();
+                            if (child == 0) {
+                                const auto cli = Cli().string();
+                                execl(cli.c_str(), cli.c_str(), "quick-menu-items", value.c_str(), (char *)nullptr);
+                                _exit(127);
+                            }
+                            busy = child > 0;
+                            failed = child < 0;
+                            break;
+                        }
+                    } else if (kClose.Contains(x, y)) gesturesOpen = false, failed = false;
+                    else if (kQuickMenuOptions.Contains(x, y)) quickOptionsOpen = true, failed = false;
                     else if (kTwoFistMenu.Contains(x, y)) {
                         child = fork();
                         if (child == 0) {
@@ -1297,8 +1382,7 @@ int main(int argc, char **argv) {
                         busy = child > 0;
                         failed = child < 0;
                     }
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (calibration.open || kCalibration.Contains(x, y)) {
@@ -1312,11 +1396,10 @@ int main(int argc, char **argv) {
                         else if (tutorial == TutorialStep::Off && !calibration.token && calibration.HasProfile())
                             calibration.Start("reset");
                     }
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
-                if (kAdvanced.Contains(x, y) && advanced.StartingAllowed() && !awaitingPassword) {
+                if (kAdvanced.Contains(x, y) && advanced.StartingAllowed()) {
                     gazeDropdown = false;
                     advanced.Open(AppRoot(), Cli().string());
                     redraw();
@@ -1360,13 +1443,11 @@ int main(int argc, char **argv) {
                             _exit(127);
                         }
                         busy = child > 0; failed = child < 0;
-                        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                        redraw();
                     }
                     continue;
                 }
                 if (kStable.Contains(x, y) || kDev.Contains(x, y)) {
-                    if (awaitingPassword) continue;
                     const std::string target = kDev.Contains(x, y) ? "dev" : "stable";
                     if (target != updateChannel) {
                         child = fork();
@@ -1376,41 +1457,31 @@ int main(int argc, char **argv) {
                             _exit(127);
                         }
                         busy = child > 0; failed = child < 0;
-                        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                        redraw();
                     }
                     continue;
                 }
                 if (kUpdate.Contains(x, y)) {
-                    if (awaitingPassword) continue;
                     checkChannel.clear();
                     automaticUpdateStatus = false;
                     nextUpdateCheck = std::chrono::steady_clock::now() + kUpdateCheckInterval;
                     const bool install = updateStatus.rfind("AVAILABLE ", 0) == 0;
                     const std::string version = install ? updateStatus.substr(10) : "";
-                    if (install) {
-                        updateVersion = version;
-                        const auto shown = vr::VROverlay()->ShowKeyboardForOverlay(
-                            mainOverlay, vr::k_EGamepadTextInputModePassword,
-                            vr::k_EGamepadTextInputLineModeSingleLine, vr::KeyboardFlag_Modal,
-                            "STEAMOS PASSWORD FOR FRAMEHANDS UPDATE", 127, "", 0);
-                        awaitingPassword = shown == vr::VROverlayError_None;
-                        updateStatus = awaitingPassword ? "ENTER STEAMOS PASSWORD" : "KEYBOARD UNAVAILABLE";
-                        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
-                        continue;
-                    }
-                    updateStatus = "CHECKING";
+                    updateStatus = install ? "DOWNLOADING" : "CHECKING";
                     child = fork();
                     if (child == 0) {
                         const std::string updater = Updater().string();
-                        execlp("python3", "python3", updater.c_str(), "check", (char *)nullptr);
+                        // The installer replaces and stops the dashboard. Its own unit survives that stop.
+                        if (install)
+                            execlp("systemd-run", "systemd-run", "--user", "--quiet", "--wait", "--collect",
+                                   "--unit=framehands-update.service", "python3", updater.c_str(), "install",
+                                   version.c_str(), (char *)nullptr);
+                        else execlp("python3", "python3", updater.c_str(), "check", (char *)nullptr);
                         _exit(127);
                     }
                     updateChild = child > 0;
                     busy = child > 0; failed = child < 0;
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 // Slider changes are committed on mouse-up, not on every move.
@@ -1418,8 +1489,7 @@ int main(int argc, char **argv) {
                     sliding = true;
                     smoothness = SmoothnessAt(x);
                     nextSliderDraw = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (kVisuals.Contains(x, y)) {
@@ -1431,8 +1501,7 @@ int main(int argc, char **argv) {
                         _exit(127);
                     }
                     busy = child > 0; failed = child < 0;
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 const auto interaction = std::find_if(std::begin(kInteractionOptions), std::end(kInteractionOptions),
@@ -1445,8 +1514,7 @@ int main(int argc, char **argv) {
                         _exit(127);
                     }
                     busy = child > 0; failed = child < 0;
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (kGamePause.Contains(x, y)) {
@@ -1457,8 +1525,7 @@ int main(int argc, char **argv) {
                         _exit(127);
                     }
                     busy = child > 0; failed = child < 0;
-                    Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                    vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                    redraw();
                     continue;
                 }
                 if (!kTracking.Contains(x, y)) continue;
@@ -1471,8 +1538,7 @@ int main(int argc, char **argv) {
                 }
                 busy = child > 0;
                 failed = child < 0;
-                Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                redraw();
             }
         }
         while (vr::VRSystem()->PollNextEvent(&event, sizeof event)) {
@@ -1483,7 +1549,13 @@ int main(int argc, char **argv) {
                 event.eventType == vr::VREvent_OverlayClosed) running = false;
         }
         if (vr::VROverlay()->IsActiveDashboardOverlay(mainOverlay)) wasActive = true;
-        if (!running) break;
+        if (hiddenSince && vr::VROverlay()->IsOverlayVisible(mainOverlay)) hiddenSince.reset();
+        if (!running || (hiddenSince && std::chrono::steady_clock::now() - *hiddenSince >=
+                         std::chrono::milliseconds(160))) break;
+        if (touchButton && std::chrono::steady_clock::now() >= releaseFeedback) {
+            touchButton.reset();
+            redraw();
+        }
         const bool advancedChanged = advanced.Poll();
         if (replayAfterCancel && advanced.pending.empty()) {
             replayAfterCancel = false;
@@ -1518,14 +1590,14 @@ int main(int argc, char **argv) {
                 gazeSource = ReadGazeSource();
                 if (mode != InteractionMode::Gaze) gazeDropdown = false;
                 twoFistMenu = TwoFistMenuEnabled();
+                quickItems = framehands::ReadQuickItems();
                 gamePause = GamePauseEnabled();
                 pausedState = GamePaused();
                 smoothness = Smoothness();
                 handColour = HandColour();
                 handModel = HandModel();
                 refreshUpdateChannel(UpdateChannel());
-                Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                redraw();
             }
         }
         if (std::chrono::steady_clock::now() >= next && !busy) {
@@ -1534,6 +1606,7 @@ int main(int argc, char **argv) {
             const auto currentMode = ReadInteractionMode();
             const auto currentSource = ReadGazeSource();
             const bool currentTwoFistMenu = TwoFistMenuEnabled();
+            const auto currentQuickItems = framehands::ReadQuickItems();
             const bool currentGamePause = GamePauseEnabled(), currentPaused = GamePaused();
             const int currentSmooth = Smoothness();
             const std::string currentColour = HandColour();
@@ -1542,19 +1615,19 @@ int main(int argc, char **argv) {
             const bool calibrationChanged = calibration.open && calibration.Refresh();
             if (!sliding && (calibrationChanged || current != enabled || currentVisuals != visuals || currentMode != mode ||
                              currentSource != gazeSource ||
-                             currentTwoFistMenu != twoFistMenu ||
+                             currentTwoFistMenu != twoFistMenu || currentQuickItems != quickItems ||
                              currentGamePause != gamePause || currentPaused != pausedState || currentSmooth != smoothness ||
                              currentColour != handColour || currentModel != handModel || currentChannel != updateChannel)) {
                 enabled = current; visuals = currentVisuals; mode = currentMode;
                 gazeSource = currentSource;
+                quickItems = currentQuickItems;
                 if (mode != InteractionMode::Gaze) gazeDropdown = false;
                 twoFistMenu = currentTwoFistMenu;
                 gamePause = currentGamePause; pausedState = currentPaused; smoothness = currentSmooth;
                 handColour = currentColour;
                 handModel = currentModel;
                 refreshUpdateChannel(currentChannel);
-                Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                redraw();
             }
         }
         if (updateCheck > 0) {
@@ -1572,8 +1645,7 @@ int main(int argc, char **argv) {
                              (automaticUpdateStatus || updateStatus == "CHECK FOR UPDATES"))) {
                             updateStatus = result;
                             automaticUpdateStatus = true;
-                            Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                            vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+                            redraw();
                         }
                     }
                 }
@@ -1581,12 +1653,19 @@ int main(int argc, char **argv) {
                 updateCheck = -1;
             }
         }
-        if (wasActive && updateCheck < 0 && !busy && !awaitingPassword && updateStatus != "RESTART HEADSET" &&
+        if (wasActive && waitingForUpdate) {
+            const auto previous = updateStatus;
+            ReadUpdateStatus();
+            waitingForUpdate = updateStatus == "DOWNLOADING" || updateStatus == "INSTALLING";
+            if (previous != updateStatus) redraw();
+        }
+        if (wasActive && updateCheck < 0 && !busy && !waitingForUpdate && updateStatus != "RESTART HEADSET" &&
             std::chrono::steady_clock::now() >= nextUpdateCheck) {
             checkChannel = updateChannel;
             updateCheck = CheckForNewRelease(checkChannel, checkOutput);
             nextUpdateCheck = std::chrono::steady_clock::now() + kUpdateCheckInterval;
         }
+        present();
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     if (updateCheck > 0) {
@@ -1596,6 +1675,7 @@ int main(int argc, char **argv) {
     calibration.End();
     vr::VROverlay()->DestroyOverlay(mainOverlay);
     vr::VROverlay()->DestroyOverlay(thumb);
+    panelTexture.Reset();
     vr::VR_Shutdown();
     return 0;
 }

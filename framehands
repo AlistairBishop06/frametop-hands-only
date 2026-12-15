@@ -22,6 +22,8 @@ WATCHDOG_UNIT = "framehands-watchdog.service"
 GAME_MONITOR_UNIT = "framehands-game-monitor.service"
 GAME_PAUSE = RUN / "game-paused"
 INTERACTION_MODES = ("aim", "touch", "gaze")
+QUICK_MENU_ITEMS = ("steamvr", "overlay", "interaction", "tracking", "smoothness", "colour",
+                    "model", "gaze-source", "pause-games", "dashboard")
 
 
 def read_config(path):
@@ -363,6 +365,16 @@ def gestures():
     return 0
 
 
+def camera_hook_loaded():
+    try:
+        with (Path(f"/run/user/{os.getuid()}") / "framehands-camera.loaded").open() as marker:
+            pid = int(marker.readline(24))
+        proc = Path("/proc") / str(pid)
+        return proc.stat().st_uid == os.getuid() and (proc / "comm").read_text().strip() == "XRService"
+    except (OSError, ValueError):
+        return False
+
+
 def doctor():
     issues = []
     if platform.machine() != "aarch64":
@@ -372,7 +384,8 @@ def doctor():
         issues.append("SteamOS was not detected")
     if not Path("/opt/steamvr/bin/linuxarm64/libopenvr_api.so").exists():
         issues.append("SteamVR ARM64 OpenVR library is missing")
-    for name, path in (("camera broker", ROOT / "hands/build/fh-camd"),
+    for name, path in (("camera receiver", ROOT / "hands/build/fh-camera-receiver"),
+                       ("SteamVR camera hook", ROOT / "hands/build/libframehands-camera.so"),
                        ("tracker", ROOT / "hands/build/fh-hands"),
                        ("renderer", ROOT / "renderer/build/framehands-view"),
                        ("dashboard input", ROOT / "pointer/build/fh-input"),
@@ -381,12 +394,15 @@ def doctor():
             issues.append(f"{name} binary missing: {path}")
     if not (ROOT / "dashboard/build/framehands-dashboard").is_file():
         issues.append("dashboard controller binary missing")
-    if shutil.which("getcap") and (ROOT / "hands/build/fh-camd").exists():
-        cap = subprocess.run(("getcap", str(ROOT / "hands/build/fh-camd")), capture_output=True, text=True).stdout
-        for needed in ("cap_sys_ptrace", "cap_perfmon", "cap_dac_read_search"):
-            if needed not in cap:
-                issues.append(f"camera broker lacks {needed}")
-    runtime_libraries = [ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"]
+    hook = Path.home() / ".config/systemd/user/steamvr.service.d/zz-framehands-camera.conf"
+    if not hook.is_file():
+        issues.append("SteamVR user drop-in missing. Rerun the FrameHands installer.")
+    elif active("steamvr.service") and not camera_hook_loaded():
+        issues.append("The camera hook has not loaded in XRService. Restart SteamVR when ready.")
+    elif active(UNITS[0]) and camera_activity() is None:
+        issues.append("The camera receiver is waiting for frames. Inspect framehands logs if this persists.")
+    runtime_libraries = [ROOT / "hands/build/libframehands-camera.so", ROOT / "hands/build/fh-camera-receiver",
+                         ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"]
     backend = config().get("HANDS_BACKEND", "umetrack")
     if backend in ("auto", "quest3", "umetrack", "mediapipe"):
         ume = ROOT / "hands/build/ume"
@@ -472,14 +488,30 @@ class TrackingRecovery:
         self.slow = 0
         self.last_restart = float("-inf")
         self.restart_tracker_first = True
+        self.last_wake = self.wake_pending = None
 
-    def observe(self, now, cameras, seq):
+    def observe(self, now, cameras, seq, wake=None):
+        if (wake is not None and 0 <= now - wake < 12
+                and (self.last_wake is None or wake > self.last_wake + 3)):
+            self.last_wake = self.wake_pending = wake
+            self.previous, self.slow = None, 0
         prev = self.previous
         self.previous = (now, cameras, seq)
+        elapsed = now - prev[0] if prev else 0
+        healthy = (elapsed > 0 and seq is not None and prev[2] is not None and seq - prev[2] >= 8 * elapsed)
+        # Camera publication can look healthy while the renderer or input
+        # helper is still stuck in its pre-sleep SteamVR session state.
+        if self.wake_pending is not None:
+            if now - self.wake_pending >= 1 and now - self.last_restart >= 8:
+                self.wake_pending = None
+                self.previous, self.slow = None, 0
+                self.last_restart = now
+                self.restart_tracker_first = True
+                return UNITS
+            return ()
         if prev is None or cameras is None or prev[1] is None or cameras[0] != prev[1][0]:
             self.slow = 0
             return ()
-        elapsed = now - prev[0]
         # Idle colour cameras tick at 2 Hz even with the headset off. Mono
         # cameras stop instead, so a trickle of new mono buffers also counts.
         flowing = elapsed > 0 and any(current - before >= (1 if mono else 8 * elapsed)
@@ -487,7 +519,7 @@ class TrackingRecovery:
         if not flowing or (seq is not None and prev[2] is not None and seq < prev[2]):
             self.slow = 0
             return ()
-        if seq is not None and prev[2] is not None and seq - prev[2] >= 8 * elapsed:
+        if healthy:
             self.slow = 0
             self.restart_tracker_first = True
             return ()
@@ -505,22 +537,40 @@ class TrackingRecovery:
 
 def watchdog():
     recovery = TrackingRecovery()
+    sleep_offset = time.clock_gettime(time.CLOCK_BOOTTIME) - time.monotonic()
+    system_wake = 0.0
     while True:
         time.sleep(2)
+        now = time.monotonic()
+        offset = time.clock_gettime(time.CLOCK_BOOTTIME) - now
+        if offset - sleep_offset > 0.25:
+            system_wake = now
+        sleep_offset = offset
         cfg = config()
+        wanted = selected()
         if (cfg.get("AUTO_RECOVER", "1") == "0" or cfg.get("AUTO_START", "1") == "0"
-                or not selected() or not active("steamvr.service")
-                or not active("framehands-track.service") or not active("framehands-camd.service")
-                or (RUN / "park").exists() or GAME_PAUSE.exists()):
-            recovery.previous, recovery.slow = None, 0
+                or not wanted or not active("steamvr.service") or (RUN / "park").exists() or GAME_PAUSE.exists()
+                or not active("framehands-track.service") or not active("framehands-camd.service")):
+            recovery.previous, recovery.slow, recovery.wake_pending = None, 0, None
+            recovery.last_wake = now
             continue
         data = shared(RUN / "hands", b"FHHANDS1", 64)
         seq = struct.unpack_from("<Q", data, 16)[0] if data else None
-        units = recovery.observe(time.monotonic(), camera_activity(), seq)
+        wake = system_wake
+        for name in ("hmd-wake", "cameras-resumed"):
+            try:
+                stamp = int((RUN / name).read_text()) / 1_000_000_000
+                if 0 <= now - stamp < 12:
+                    wake = max(wake, stamp)
+            except (OSError, ValueError):
+                pass
+        units = recovery.observe(now, camera_activity(), seq, wake or None)
         if not units:
             continue
-        print("framehands watchdog: cameras are delivering frames but tracking is slow. Restarting "
-              + ", ".join(units), flush=True)
+        after_wake = units == UNITS
+        units = tuple(unit for unit in units if unit in wanted)
+        print("framehands watchdog: " + ("headset resumed" if after_wake else "tracking has stalled")
+              + ". Restarting " + ", ".join(units), flush=True)
         result = ctl("restart", *units)
         if result.returncode:
             print("framehands watchdog: restart failed:", result.stderr.strip(), flush=True)
@@ -529,18 +579,24 @@ def watchdog():
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="framehands")
     parser.add_argument("command", choices=("start", "stop", "restart", "status", "enable", "disable",
-                                            "gestures", "two-fist-menu", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "gaze-source", "advanced-session", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "hand-model", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
+                                            "gestures", "two-fist-menu", "quick-menu-items", "logs", "doctor", "sync", "run-tracker", "run-camd", "run-view", "run-input", "run-dashboard", "register-dashboard", "interaction-mode", "gaze-source", "advanced-session", "touch-on", "touch-off", "visuals-on", "visuals-off", "smoothness", "colour", "hand-model", "update-channel", "run-watchdog", "run-game-monitor", "games-on", "games-off", "game-pause", "game-resume"))
     parser.add_argument("value", nargs="?", help="value for commands such as interaction-mode, hand-model, or update-channel")
     args = parser.parse_args(argv)
     cmd = args.command
     try:
         if cmd == "run-camd":
-            debug = config().get("DEBUG", "0") == "1"
-            if debug:
-                os.environ["FH_CAMD_DEBUG"] = "1"
-            binary = str(ROOT / "hands/build/fh-camd")
-            os.execv(binary, (binary, "--status", "10" if debug else "60", "--color-fps", "60"))
+            binary = str(ROOT / "hands/build/fh-camera-receiver")
+            os.execv(binary, (binary, "--status", "10" if config().get("DEBUG", "0") == "1" else "60"))
         elif cmd == "run-tracker":
+            for _ in range(48):
+                if camera_activity() is not None:
+                    break
+                time.sleep(0.25)
+            else:
+                if not camera_hook_loaded():
+                    print("framehands: restart SteamVR when ready to load the camera hook", file=sys.stderr)
+                    return 78
+                raise RuntimeError("camera hook loaded, waiting for XRService frames")
             os.execv(str(ROOT / "hands/build/fh-hands"), (str(ROOT / "hands/build/fh-hands"), *tracker_args()))
         elif cmd == "run-view":
             binary = str(ROOT / "renderer/build/framehands-view")
@@ -607,7 +663,12 @@ def main(argv=None):
                 raise RuntimeError("usage: framehands two-fist-menu on|off")
             set_config("HANDS_TWO_FIST_MENU", "1" if args.value == "on" else "0")
             sync_input_service()
-            print("Two-fist SteamVR menu:", args.value)
+            print("Two-fist quick menu:", args.value)
+        elif cmd == "quick-menu-items":
+            items = () if args.value == "none" else (args.value or "").split(",")
+            if any(item not in QUICK_MENU_ITEMS for item in items) or len(set(items)) != len(items):
+                raise RuntimeError("usage: framehands quick-menu-items none|<comma-separated control IDs>")
+            set_config("HANDS_QUICK_MENU_ITEMS", ",".join(items) or "none")
         elif cmd in ("visuals-on", "visuals-off"):
             on = cmd == "visuals-on"
             set_config("RENDER", "1" if on else "0")
@@ -691,7 +752,10 @@ def main(argv=None):
         elif cmd == "stop":
             ctl("stop", *reversed(UNITS), check=True)
         elif cmd == "status":
-            print("SteamVR:", "running" if active("steamvr.service") else "stopped")
+            steamvr = active("steamvr.service")
+            print("SteamVR:", "running" if steamvr else "stopped")
+            if steamvr:
+                print("Camera hook:", "loaded" if camera_hook_loaded() else "waiting for SteamVR restart")
             for unit in (*UNITS, DASHBOARD_UNIT, WATCHDOG_UNIT, GAME_MONITOR_UNIT):
                 print(f"{unit}: {'running' if active(unit) else 'stopped'}, {'enabled' if enabled(unit) else 'disabled'}")
             print("Paused for game:", "yes" if GAME_PAUSE.exists() else "no")

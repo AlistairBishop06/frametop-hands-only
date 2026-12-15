@@ -1,5 +1,8 @@
 #include "../helper/gaze_pointer.h"
 #include "../helper/gesture_rules.h"
+#include "../helper/quick_menu_input.h"
+#include "../helper/touch_contact.h"
+#include "../../config/quick_menu.h"
 
 #include <cassert>
 #include <iostream>
@@ -193,8 +196,19 @@ static void CheckGrabReacquisition() {
         step();
     }
     for (int frame = 0; frame < 20; ++frame) step();
+    const auto farther = grab.Pose();
+    assert(std::abs(farther.origin.z + 0.128) < 0.003);
+    assert(RotationDistance(farther.rotation, Pitch(0.56)) < 0.025);
+    assert(grab.HasDragged());
+
+    // Pull the window back while keeping the same wrist tilt.
+    for (int frame = 0; frame < 5; ++frame) {
+        sample.knuckle.z += 0.016;
+        step();
+    }
+    for (int frame = 0; frame < 20; ++frame) step();
     const auto moved = grab.Pose();
-    assert(std::abs(moved.origin.z + 0.128) < 0.003);
+    assert(std::abs(moved.origin.z + 0.048) < 0.003);
     assert(RotationDistance(moved.rotation, Pitch(0.56)) < 0.025);
     assert(grab.HasDragged());
 
@@ -393,26 +407,180 @@ static void CheckTwoFistMenu() {
     assert(!step(290, false, false));
     assert(!step(350, true, true));
     assert(!menu.Step(base + 350'000'000, base + 750'000'000, 1, 2, true, true, true));
-    assert(!step(760, true, true));
-    assert(!step(860, true, true));
-    assert(!step(960, true, true));
-    assert(step(1060, true, true));
-    assert(!step(1160, true, true));
-    assert(!step(1260, false, true));
-    assert(!step(1360, true, true));
-    assert(!step(1460, true, true));
-    assert(!step(1560, true, true));
-    assert(!step(1660, true, true));
+    for (int ms = 760; ms < 1760; ms += 100) assert(!step(ms, true, true));
+    assert(step(1760, true, true));
+    assert(!step(1860, true, true));
+    assert(!step(1960, false, true));
+    for (int ms = 2060; ms <= 3060; ms += 100) assert(!step(ms, true, true));
 
     // Releasing both hands enables the next toggle. Reassigning a hand
     // partway through the hold restarts the timer.
-    assert(!step(1760, false, false));
-    assert(!step(1860, true, true));
-    assert(!step(1960, true, true));
-    assert(!step(2060, true, true, 3));
-    assert(!step(2160, true, true, 3));
-    assert(!step(2260, true, true, 3));
-    assert(step(2360, true, true, 3));
+    assert(!step(3160, false, false));
+    assert(!step(3260, true, true));
+    assert(!step(3360, true, true));
+    for (int ms = 3460; ms < 4460; ms += 100) assert(!step(ms, true, true, 3));
+    assert(step(4460, true, true, 3));
+}
+
+static void CheckQuickMenu() {
+    QuickMenuHover hover;
+    const int64_t start = 1'000'000'000;
+    assert(hover.Update(0, start) == -1);
+    assert(hover.Update(0, start + 30'000'000) == 0);
+    assert(hover.Update(-1, start + 34'000'000) == 0);
+    assert(hover.Update(1, start + 44'000'000) == 0);
+    assert(hover.Update(0, start + 54'000'000) == 0);
+    assert(hover.Update(1, start + 64'000'000) == 0);
+    assert(hover.Update(1, start + 94'000'000) == 1);
+    const V viewer{}, palm{0.2, -0.28, -0.55};
+    const V movedBy{0.07, 0.04, -0.09};
+    const auto plane = QuickMenuPlane::AtHand(palm, viewer, 0.30, 0.22).value();
+    const auto moved = QuickMenuPlane::AtHand(palm + movedBy, viewer + movedBy, 0.30, 0.22).value();
+    assert(Length(moved.center - plane.center - movedBy) < 1e-8);
+    assert(!QuickMenuPlane::AtHand(viewer, viewer, 0.30, 0.22));
+    const V button = plane.center + plane.up * 0.05 - plane.right * 0.07;
+    const V ray = button - viewer;
+    const auto depth = plane.Intersect({viewer, ray * (1 / Length(ray))});
+    assert(depth && std::abs(*depth - Length(ray)) < 1e-8);
+    const auto tip = plane.Project(button + plane.normal * 0.02);
+    assert(tip.x < 0.5 && tip.y < 0.5 && std::abs(tip.z - 0.02) < 1e-8);
+    assert(!plane.Intersect({button - plane.normal, plane.normal}));
+
+    QuickMenuClick click;
+    assert(click.Step(1, true, 0) == -1);  // the pinch was already down
+    assert(click.Step(1, false, 0) == -1);
+    assert(click.Step(1, true, 1) == 0);   // activate the aim before the pinch
+    assert(click.Step(1, true, 1) == -1);
+    assert(click.Step(2, true, 1) == -1);  // newly acquired hand
+    using namespace framehands;
+    assert(QuickMenuAnchorSide("left") == 0);
+    assert(QuickMenuAnchorSide("right") == 1);
+    assert(QuickMenuAnchorSide("") == 1);
+    assert(SerializeQuickItems(ParseQuickItems(kDefaultQuickItems)) == kDefaultQuickItems);
+    assert(SerializeQuickItems(ParseQuickItems("colour,obsolete,overlay")) == "overlay,colour");
+    assert(SerializeQuickItems(ParseQuickItems("none")) == "none");
+}
+
+static void CheckDirectTouch() {
+    const V hit{0, 0, -0.6}, normal{0, 0, 1};
+    assert(NearTouchSurface({0.04, 0, -0.55}, hit, normal));
+    assert(!NearTouchSurface({0.04, 0, -0.40}, hit, normal));  // keep the ordinary pinch laser at a distance
+    assert(!NearTouchSurface({0.14, 0, -0.58}, hit, normal));  // cursor belongs to a different part of the panel
+    assert(!NearTouchSurface({0, 0, -0.70}, hit, normal));
+    FingertipContact touch;
+    const int64_t base = 1'000'000'000;
+    const auto sample = [&](int ms, double gap, double u = 0.0, uint64_t panel = 1, uint32_t hand = 1) {
+        const auto now = base + ms * 1'000'000;
+        return touch.Step(hand, now, now, TouchPoint{panel, u, 0, gap, 0.2, 0.2});
+    };
+    const auto missing = [&](int ms) { return touch.Step(0, 0, base + ms * 1'000'000, {}); };
+    assert(!sample(0, 0.006).tap);  // acquiring a finger against the panel never presses
+    assert(sample(30, 0.060).hover);
+    const auto fast = sample(65, -0.055, 0.08);  // passes entirely through the tap zone between frames
+    assert(fast.down && fast.tap && fast.tap->u > 0.032 && fast.tap->u < 0.035);
+    assert(!sample(65, -0.055, 0.08).tap);
+    assert(missing(90).down);  // brief loss holds the original press
+    assert(sample(124, 0.001).down);
+    assert(sample(124, 0.001).hover->panel == 1);
+    assert(!sample(150, 0.045).down);
+    assert(sample(177, 0.006).tap);  // lifting rearms immediately
+    assert(!missing(310).down);
+    assert(!sample(320, 0.006).tap);
+    assert(!sample(350, 0.080, 0.12).tap);
+    assert(!missing(360).tap);
+    assert(!sample(380, 0.006, 0.12).tap);  // a recovered sample cannot complete an old crossing
+    assert(!sample(410, 0.055).tap);
+    assert(!sample(440, 0.006, 0, 2).tap);  // hopping to another panel does not click it
+    assert(!sample(470, 0.060, 0.24, 2).tap);
+    assert(!sample(500, 0.006, 0.24, 2).tap);  // outside the physical edge
+    assert(!sample(530, 0.060, 0, 2).tap);
+    assert(!sample(560, 0.006, 0, 2, 2).tap);  // a different hand cannot inherit the tap
+
+    FingertipContact native;
+    TouchPoint hover{7, 0, 0, 0.050, 1, 1, AimRay{{0.01, 0, -0.5}, {0, 0, 1}}};
+    TouchPoint next{7, 0, 0, 0.006, 1, 1, AimRay{{0.02, 0, -0.5}, {0, 0, 1}}};
+    assert(!native.Step(1, base, base, hover).tap);
+    const auto nativeTap = native.Step(1, base + 33'000'000, base + 33'000'000, next).tap;
+    assert(nativeTap && nativeTap->hit && std::abs(nativeTap->hit->origin.x - 0.0186) < 0.001);
+    native = {};
+    assert(!native.Step(1, base, base, hover).tap);
+    next.hit->origin.z = -0.4;
+    assert(!native.Step(1, base + 33'000'000, base + 33'000'000, next).tap);
+
+    native = {};
+    assert(!native.Step(1, base, base, hover).tap);
+    const auto through = ContinueTouchPlane(hover, {0.013, 0, -0.67}, 0.04);
+    assert(through && !ContinueTouchPlane(hover, {0.08, 0, -0.67}, 0.04));
+    assert(!ContinueTouchPlane(hover, {0.013, 0, -0.80}, 0.04));
+    const auto deepTap = native.Step(1, base + 33'000'000, base + 33'000'000, through);
+    assert(deepTap.down && deepTap.tap && deepTap.hover);
+    assert(!native.Step(1, base + 66'000'000, base + 66'000'000, through).tap);
+    assert(!native.Step(1, base + 99'000'000, base + 99'000'000, hover).down);
+
+    TouchSwipe poke;
+    poke.Begin(*deepTap.tap, {0.013, 0, -0.67}, base);
+    assert(poke.PressReady(true, 0));
+    poke.Move(hover, {0.08, 0, -0.5}, base + 33'000'000);
+    assert(!poke.Scrolling());
+
+    TouchSwipe swipe;
+    const TouchPoint start{1, 0, 0, 0, 0.3, 0.3};
+    swipe.Begin(start, {}, base);
+    auto moved = start;
+    moved.v = 0.004;
+    swipe.Move(moved, {}, base + 25'000'000);
+    assert(!swipe.Scrolling());
+    moved.v = 0.027;
+    swipe.Move(moved, {}, base + 50'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 50'000'000)[1] < 0);
+    assert(swipe.Output(base + 130'000'000) == TouchSwipe::Axes{});
+    swipe.Begin(start, {}, base);
+    moved = start;
+    assert(!swipe.PressReady(true, 60'000'000) && swipe.PressReady(false, 60'000'000));
+    moved.u = 0.040;
+    swipe.Move(moved, {}, base + 33'000'000);
+    assert(!swipe.Scrolling()); // A single sideways jump cannot start scrolling.
+    swipe.Move(moved, {}, base + 33'000'000);
+    assert(!swipe.Scrolling());
+    moved.u = 0.057;
+    swipe.Move(moved, {}, base + 66'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 66'000'000)[0] < 0);
+    assert(swipe.Output(base + 66'000'000)[1] == 0);
+    moved = start;
+    moved.u = 0.018;
+    moved.v = 0.045;
+    swipe.Move(moved, {}, base + 99'000'000);
+    assert(swipe.Output(base + 99'000'000)[0] > 0);  // reversal stays on the locked horizontal axis
+    assert(swipe.Output(base + 99'000'000)[1] == 0);
+    swipe.Begin(start, {}, base);
+    moved = start;
+    moved.v = -0.012;
+    swipe.Move(moved, {}, base + 33'000'000);
+    moved.v = -0.026;
+    swipe.Move(moved, {}, base + 66'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 66'000'000)[1] > 0);
+    moved = hover;
+    moved.worldOnly = true;
+    moved.gap = 0.006;
+    swipe.Begin(moved, {0, 0, -0.5}, base);
+    moved.u = 0.09;  // UI may jump even if the fingertip is stationary.
+    swipe.Move(moved, {0, 0, -0.5}, base + 25'000'000);
+    moved.u = 0.18;
+    swipe.Move(moved, {0, 0, -0.5}, base + 50'000'000);
+    assert(!swipe.Scrolling());
+    swipe.Move(moved, {-0.012, 0.002, -0.5}, base + 75'000'000);
+    swipe.Move(moved, {-0.029, 0.004, -0.5}, base + 100'000'000);
+    assert(swipe.Scrolling() && swipe.Output(base + 100'000'000)[0] > 0);
+    assert(swipe.Output(base + 100'000'000)[1] == 0);
+    swipe.Begin(start, {}, base);
+    moved = start;
+    moved.u = 0.014;
+    moved.gap = -0.014;
+    swipe.Move(moved, {}, base + 33'000'000);
+    moved.u = 0.030;
+    moved.gap = -0.026;
+    swipe.Move(moved, {}, base + 66'000'000);
+    assert(!swipe.Scrolling() && swipe.PressReady(true, 66'000'000));
 }
 
 int main() {
@@ -426,5 +594,7 @@ int main() {
     CheckGazeDrag(false);
     CheckGazeDrag(true);
     CheckTwoFistMenu();
-    std::cout << "Pointer aim, window grabs, gaze, and two-fist menu checks passed\n";
+    CheckQuickMenu();
+    CheckDirectTouch();
+    std::cout << "Pointer aim, window grabs, gaze, and quick menu checks passed\n";
 }

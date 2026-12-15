@@ -751,6 +751,9 @@ int main(int argc, char **argv) {
     std::string flag_error_told;
     std::map<std::string, uint64_t> lit_seen;   // per colour camera: the frame last counted for the light
     const uint64_t start = mono_ns();
+    const auto wake_file = run_dir() + "/hmd-wake";
+    uint64_t last_wake = start;
+    fh_frames::CaptureGap capture_gap;
     uint64_t t_status = start, next_ns = 0, t_want = 0, t_glog = 0;
     uint64_t last_capture_ns = 0;
     const auto sleep_offset = []() -> int64_t {
@@ -776,17 +779,34 @@ int main(int argc, char **argv) {
         next_ns = next_acquisition_ns = last_capture_ns = 0;
         ume_schedule = {};
         pair_preference = {};
+        mercury_cadence = {};
         prev_t0 = prev_t1 = 0;
         mono_delay_ns = -1;
         tracker.reset_stream();
         if (mercury) mercury->reset_stream();
         if (ume) ume->reset();
+        if (publish) pub.write({}, mono_ns());
         if (gestures_on) {
             const int64_t now = mono_ns();
             pinch.release(now);
             middle.release(now);
             grip.release(now);
             if (publish) gestures.write(pinch, grip, now, &middle);
+        }
+    };
+    const auto resume_cameras = [&](uint64_t gap) {
+        std::printf("camera frames resumed after %.1f s: resetting tracking history\n", gap / 1e9);
+        reset_capture();
+        if (!publish || !track || gap < 1'500'000'000) return;
+        const uint64_t now = mono_ns();
+        // The OpenVR helper or the suspend clock may already have reported
+        // this wake. A long camera-only gap also needs to reach the watchdog.
+        uint64_t hmd_wake = 0;
+        std::ifstream(wake_file) >> hmd_wake;
+        const auto reported = std::max(last_wake > start ? last_wake : 0, hmd_wake);
+        if (reported <= now && now - reported >= 5'000'000'000) {
+            hand_calibration::Write(run_dir() + "/cameras-resumed", std::to_string(now) + "\n");
+            last_wake = now;
         }
     };
     const std::string want_file = run_dir() + "/color-fps";
@@ -1030,9 +1050,15 @@ int main(int argc, char **argv) {
         if (mono_ns() - t_flag_check > 250'000'000) {
             t_flag_check = mono_ns();
             const int64_t offset = sleep_offset();
-            if (offset - suspend_offset > 250'000'000) {
+            uint64_t wake = 0;
+            std::ifstream(wake_file) >> wake;
+            const bool headset_woke = wake > last_wake && wake <= t_flag_check;
+            if (headset_woke) last_wake = wake;
+            if (offset - suspend_offset > 250'000'000 || headset_woke) {
+                last_wake = t_flag_check;
                 std::printf("resuming: resetting camera timing and pose history\n");
                 reset_capture();
+                capture_gap = {};
                 pair_recovery = {};
             }
             suspend_offset = offset;
@@ -1086,6 +1112,7 @@ int main(int argc, char **argv) {
                 } else {
                     unlink(hands_want_file.c_str());
                     next_ns = 0;
+                    capture_gap = {};
                 }
             }
         }
@@ -1160,6 +1187,7 @@ int main(int argc, char **argv) {
             std::array<std::array<fh_frames::Stamp, FH_RING_SLOTS>, kUmeCameras.size()> cameras{};
             size_t count = 0;
             uint64_t newest_capture = 0;
+            uint64_t newest_dequeue = 0;
             for (size_t i = 0; i < kUmeCameras.size(); ++i) {
                 const auto camera = index.find(kUmeCameras[i]);
                 if (camera == index.end()) continue;
@@ -1167,12 +1195,15 @@ int main(int argc, char **argv) {
                 auto &recent = cameras[i];
                 recent = recent_frames(camera->second, last[camera->first]);
                 const auto &latest = recent[0];
+                if (latest.frame && latest.dequeue <= now0 && now0 - latest.dequeue < 150'000'000)
+                    newest_dequeue = std::max(newest_dequeue, latest.dequeue);
                 if (latest.frame && latest.dequeue <= now0 && now0 - latest.dequeue < 150'000'000 &&
                     latest.capture > newest_capture) newest_capture = latest.capture;
                 for (auto &stamp : recent)
                     if (stamp.dequeue > now0 || now0 - stamp.dequeue > 90'000'000) stamp = {};
             }
-            if (newest_capture && last_capture_ns > newest_capture + 150'000'000) reset_capture();
+            if (const auto gap = capture_gap.Observe(newest_dequeue)) resume_cameras(gap);
+            else if (newest_capture && last_capture_ns > newest_capture + 150'000'000) reset_capture();
             // Allow the mono cameras' natural cadence at the nominal 30 Hz
             // setting. Reject another cohort from the same camera period.
             const uint64_t earliest = std::max(next_ns, last_capture_ns ? last_capture_ns + 22'000'000 : 0);
@@ -1362,6 +1393,7 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (!ume) if (const auto gap = capture_gap.Observe(dq)) resume_cameras(gap);
         last_capture_ns = tmin;
         const uint64_t capture = fh_frames::capture_time(tmin, dq, raw_off);   // CLOCK_MONOTONIC
         std::vector<const Hand *> hands, acquired;

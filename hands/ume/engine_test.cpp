@@ -39,8 +39,9 @@ bool check_model(const char *model, const char *model_dir, const char *detector_
     const bool before = fh_ume_step_v1(engine, images, 1'000'000'000, head, hands) &&
                         !hands[0].tracked && !hands[1].tracked;
     fh_ume_reset(engine);
-    const bool after = fh_ume_step_v1(engine, images, 2'000'000'000, head, hands) &&
-                       !hands[0].tracked && !hands[1].tracked;
+    int view_counts[2]{2, 2};
+    const bool after = fh_ume_step_v3(engine, images, 2'000'000'000, head, nullptr, hands, view_counts) &&
+                       !hands[0].tracked && !hands[1].tracked && view_counts[0] == 0 && view_counts[1] == 0;
     fh_ume_close(engine);
     return before && after;
 }

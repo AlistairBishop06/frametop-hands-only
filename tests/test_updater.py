@@ -1,8 +1,11 @@
 """Offline checks for stable and prerelease selection."""
 import importlib.util
+import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -13,6 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("framehands_updater", ROOT / "scripts/framehands-updater.py")
 updater = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(updater)
+
+hook_spec = importlib.util.spec_from_file_location("framehands_camera_hook", ROOT / "scripts/camera-hook.py")
+camera_hook = importlib.util.module_from_spec(hook_spec)
+hook_spec.loader.exec_module(camera_hook)
 
 
 def release(tag, prerelease=False):
@@ -36,6 +43,39 @@ def public_api(releases, *, tags=(), by_tag=None):
 
 
 class UpdaterTest(unittest.TestCase):
+    def test_camera_dropin_keeps_other_preloads_across_reinstall(self):
+        app = Path("/home/steamos/.local/share/framehands/app")
+        library = app / "hands/build/libframehands-camera.so"
+        environment = 'UNRELATED="with spaces" LD_PRELOAD="/tmp/first.so:/tmp/second.so"'
+        expected = f'{camera_hook.MARKER}\n[Service]\nEnvironment="LD_PRELOAD={library} /tmp/first.so /tmp/second.so"\n'
+        self.assertEqual(camera_hook.dropin(app, environment), expected)
+        self.assertEqual(camera_hook.dropin(app, f'LD_PRELOAD="{library} /tmp/first.so /tmp/second.so"'), expected)
+
+    def test_updater_runs_only_the_unprivileged_installer(self):
+        assets = {"framehands-aarch64.tar.gz": "archive", "SHA256SUMS": "sums"}
+        for has_hook in (True, False):
+            archive = io.BytesIO()
+            with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
+                names = ["install.sh", "scripts/camera-hook.py"] if has_hook else ["install.sh"]
+                for name in names:
+                    bundle.addfile(tarfile.TarInfo(name))
+            data = archive.getvalue()
+            sums = f"{hashlib.sha256(data).hexdigest()}  framehands-aarch64.tar.gz\n".encode()
+            with self.subTest(has_hook=has_hook), \
+                 patch.object(updater, "fetch", side_effect={"archive": data, "sums": sums}.__getitem__), \
+                 patch.object(updater, "report") as report, \
+                 patch.object(updater.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                if has_hook:
+                    self.assertEqual(updater.install("v1.1.1-dev.9", assets), 0)
+                    run.assert_called_once()
+                    self.assertEqual(run.call_args.args[0][0], "bash")
+                    self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
+                    report.assert_called_with("RESTART HEADSET")
+                else:
+                    with self.assertRaisesRegex(ValueError, "older release requires sudo"):
+                        updater.install("v1.1.1", assets)
+                    run.assert_not_called()
+
     def test_channels_select_expected_release(self):
         releases = [release("v0.2.0-dev.2", True), release("v0.1.9"),
                     release("v0.2.0-dev.1", True), release("v0.3.0-dev.1", True) | {"draft": True}]

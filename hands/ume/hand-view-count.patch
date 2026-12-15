@@ -1,0 +1,31 @@
+--- a/include/fht/hand.h
++++ b/include/fht/hand.h
+@@ -34,6 +34,7 @@
+     int64_t timestamp_ns = 0;  // camera exposure time, CLOCK_MONOTONIC
+     int gesture = 0;           // a microgesture that happened this frame (Meta's MicrogestureType 1-9), 0 = none
+     bool gesture_model = false;  // Meta's microgesture model is running for this hand (gesture can be PinchStart)
++    int camera_views = 0;     // views used to solve this hand's pose
+     std::array<JointPose, kJointCount> joints{};  // in the HMD (head) frame unless stated otherwise
+ 
+     const Vec3& pos(Joint j) const { return joints[static_cast<int>(j)].pose.position; }
+--- a/src/backends/mediapipe/hand_fusion.cpp
++++ b/src/backends/mediapipe/hand_fusion.cpp
+@@ -226,6 +226,7 @@
+     s.tracked = true;
+     s.confidence = h.presence;
+     s.timestamp_ns = ts;
++    s.camera_views = h.cameras;
+     const auto& P = h.joints;
+     auto set = [&](Joint j, Vec3 p) { s.joints[static_cast<int>(j)].pose.position = p; };
+     Vec3 wrist = P[0];
+--- a/src/backends/umetrack/umetrack_backend.cpp
++++ b/src/backends/umetrack/umetrack_backend.cpp
+@@ -698,7 +698,7 @@
+             Hand3D h;
+             h.right = s == 1;
+             h.presence = t.last_presence;
+-            h.cameras = static_cast<int>(t.crops.size());
++            h.cameras = bridge ? 0 : static_cast<int>(t.crops.size());
+             std::array<Vec3, kMpJoints> shift{};  // what view-change easing moved this frame (the look-ahead gets it too)
+             if (bridge && emm_on_ && emm_bridge_ && t.emm_n >= 2) {
+                 // Meta's way: bridge with the motion model's prediction (fingers keep moving too).

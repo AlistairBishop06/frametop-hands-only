@@ -8,6 +8,9 @@
 #include "gaze_pointer.h"
 #include "gesture_rules.h"
 #include "pointer_aim.h"
+#include "quick_menu.h"
+#include "direct_touch.h"
+#include "pointer_device.h"
 
 #include <openvr.h>
 #include <sys/socket.h>
@@ -53,6 +56,8 @@ using pointer_pose::HandAim;
 using pointer_pose::HeadGazeRay;
 using pointer_pose::Length;
 using pointer_pose::PointerPose;
+using pointer_pose::Send;
+using pointer_pose::SendPoses;
 using pointer_pose::Quaternion;
 using pointer_pose::V;
 using pointer_pose::WristRotation;
@@ -74,24 +79,6 @@ V Unrotate(const vr::HmdMatrix34_t &m, V p) {
             m.m[0][1]*p.x+m.m[1][1]*p.y+m.m[2][1]*p.z,
             m.m[0][2]*p.x+m.m[1][2]*p.y+m.m[2][2]*p.z};
 }
-bool Send(int fd, const char *message) {
-    sockaddr_un addr;
-    return sendto(fd, message, std::strlen(message), MSG_NOSIGNAL,
-                  reinterpret_cast<sockaddr *>(&addr), ft_sock_addr(FT_SOCK_POINTER, &addr)) >= 0;
-}
-
-void SendPoses(int fd, const PointerPose &laser, const PointerPose &device) {
-    const auto &l = laser.origin;
-    const auto &q = laser.rotation;
-    const auto &p = device.origin;
-    const auto &r = device.rotation;
-    char command[256];
-    std::snprintf(command, sizeof command,
-                  "posq %.5f %.5f %.5f %.8f %.8f %.8f %.8f %.5f %.5f %.5f %.8f %.8f %.8f %.8f",
-                  l.x, l.y, l.z, q.w, q.x, q.y, q.z, p.x, p.y, p.z, r.w, r.x, r.y, r.z);
-    Send(fd, command);
-}
-
 void ReportGrabPose(bool right, bool dashboard, double wristAngle, Quaternion sent,
                     const vr::TrackedDevicePose_t *poses) {
     const auto role = right ? vr::TrackedControllerRole_RightHand : vr::TrackedControllerRole_LeftHand;
@@ -230,19 +217,25 @@ private:
 
 class GazeSurfaces {
 public:
-    void Refresh(const std::vector<std::string> &keys, const std::vector<vr::VROverlayHandle_t> &observed, int64_t now) {
+    void RequestDiscovery() { discoveryRequested_ = true; }
+
+    void Refresh(const std::vector<std::string> &keys, const std::vector<vr::VROverlayHandle_t> &observed,
+                 int64_t now, bool touch = false) {
         if (discovery_.valid() && discovery_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             auto listed = discovery_.get();
-            if (!listed.empty()) discovered_ = std::move(listed);
+            if (listed) discovered_ = std::move(*listed);
         }
-        if (!discovery_.valid() && now >= nextDiscovery_) {
+        if (!discovery_.valid() && (now >= nextDiscovery_ || (discoveryRequested_ && now >= earliestDiscovery_))) {
             discovery_ = std::async(std::launch::async, DiscoverSteamPanels);
+            discoveryRequested_ = false;
+            earliestDiscovery_ = now + 1'500'000'000ll;
             nextDiscovery_ = now + 15'000'000'000ll;
         }
+        if (touch) return;
         panels_.clear();
         auto *overlays = vr::VROverlay();
         const auto add = [&](vr::VROverlayHandle_t panel, std::string_view key) {
-            if (panel == vr::k_ulOverlayHandleInvalid || key == "framehands.gaze.dot" ||
+            if (panel == vr::k_ulOverlayHandleInvalid || key == "framehands.gaze.dot" || key == pointer_pose::kQuickOverlayKey ||
                 key.find("system.cursor") == 0 || key.find("system.pointer") == 0 ||
                 std::any_of(panels_.begin(), panels_.end(), [=](const Panel &p) { return p.handle == panel; })) return;
             // The window controls have useful planes even when they have no texture.
@@ -266,7 +259,7 @@ public:
             if (overlays->FindOverlay(key, &panel) == vr::VROverlayError_None) add(panel, key);
         };
         for (const auto &key : keys) find(key.c_str());
-        for (const auto &key : discovered_) find(key.c_str());
+        for (const auto &key : discovered_.gaze) find(key.c_str());
         for (const auto panel : observed) {
             char key[vr::k_unVROverlayMaxKeyLength]{};
             overlays->GetOverlayKey(panel, key, sizeof key);
@@ -287,6 +280,8 @@ public:
         tip_.reset();
         hold_.Reset();
     }
+
+    const std::vector<std::string> &DiscoveredKeys() const { return discovered_.touch; }
 
     AimRay Tip(AimRay ray, std::optional<GazeDepth> depth) {
         tip_ = GazeScreenRay(ray, depth);
@@ -367,26 +362,32 @@ private:
     std::array<vr::VROverlayHandle_t, 2> cursors_{};
     std::optional<AimRay> tip_;
     pointer_pose::GazeDepthHold hold_;
-    std::future<std::vector<std::string>> discovery_;
-    std::vector<std::string> discovered_;
-    int64_t nextDiscovery_ = 0;
+    struct SteamPanels { std::vector<std::string> gaze, touch; };
+    std::future<std::optional<SteamPanels>> discovery_;
+    SteamPanels discovered_;
+    bool discoveryRequested_ = false;
+    int64_t earliestDiscovery_ = 0, nextDiscovery_ = 0;
 
-    static std::vector<std::string> DiscoverSteamPanels() {
-        std::vector<std::string> keys;
+    static std::optional<SteamPanels> DiscoverSteamPanels() {
+        SteamPanels keys;
         constexpr char command[] = "LD_LIBRARY_PATH=/opt/steamvr/bin/linuxarm64 timeout -k 1s 2s "
                                    "/opt/steamvr/bin/linuxarm64/vrcmd --overlays 2>/dev/null";
         FILE *listing = popen(command, "r");
-        if (!listing) return keys;
+        if (!listing) return std::nullopt;
         for (char line[1024]; std::fgets(line, sizeof line, listing);) {
             // vrcmd lists hidden overlays too, so newly shown chrome can be picked up immediately.
-            constexpr std::string_view prefix = "'valve.steam.gamepadui.";
             const std::string_view row(line);
-            if (row.substr(0, prefix.size()) != prefix || row.find("Thumbnail") != row.npos ||
-                row.find("Subview") != row.npos || keys.size() >= 64) continue;
-            const auto end = row.find('\'', 1);
-            if (end != row.npos && end < vr::k_unVROverlayMaxKeyLength) keys.emplace_back(row.substr(1, end - 1));
+            const auto start = row.find_first_not_of(" \t");
+            if (start == row.npos || row[start] != '\'' || row.find("Thumbnail") != row.npos) continue;
+            const auto end = row.find('\'', start + 1);
+            if (end == row.npos || end - start >= vr::k_unVROverlayMaxKeyLength) continue;
+            const auto key = row.substr(start + 1, end - start - 1);
+            if (keys.touch.size() < 128 && (key.find("valve.steam.") == 0 || key.find("system.") == 0 ||
+                                           key.find("gamescope.") == 0)) keys.touch.emplace_back(key);
+            if (keys.gaze.size() < 64 && key.find("valve.steam.gamepadui.") == 0 && row.find("Subview") == row.npos)
+                keys.gaze.emplace_back(key);
         }
-        if (pclose(listing) != 0) keys.clear();
+        if (pclose(listing) != 0) return std::nullopt;
         return keys;
     }
 };
@@ -446,6 +447,7 @@ private:
             return;
         overlays->SetOverlayInputMethod(handle_, vr::VROverlayInputMethod_None);
         overlays->SetOverlayFlag(handle_, vr::VROverlayFlags_NoBackside, true);
+        overlays->SetOverlayFlag(handle_, vr::VROverlayFlags_VisibleInDashboard, true);
         overlays->SetOverlaySortOrder(handle_, 150);
         constexpr int size = 32;
         std::array<uint8_t, size * size * 4> pixels{};
@@ -530,7 +532,8 @@ std::vector<std::string> PointerOverlayKeys() {
     return keys;
 }
 
-int main() {
+int main(int argc, char **argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--play-touch-sound") == 0) return pointer_pose::PlayTouchSound();
     vr::EVRInitError error = vr::VRInitError_None;
     vr::VR_Init(&error, vr::VRApplication_Overlay);
     if (error != vr::VRInitError_None) return std::fprintf(stderr, "fh-input: %s\n",
@@ -544,6 +547,9 @@ int main() {
     bool reportedEyeAim = false, eyeAimWasReported = false;
     GazeClick gazeClick;
     pointer_pose::TwoFistMenuGesture menuGesture;
+    pointer_pose::QuickMenu quickMenu;
+    pointer_pose::DirectTouch directTouch;
+    bool touchingPanel = false;
     bool twoFistMenu = framehands::TwoFistMenuEnabled();
     bool interactionEnabled = framehands::InteractionEnabled();
     GazeSurfaces gazeSurfaces;
@@ -554,11 +560,23 @@ int main() {
     auto gazeSource = framehands::ReadGazeSource();
     bool touchOn = mode == InteractionMode::Touch;
     bool touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
+    bool touchSound = handcut::Setting("HANDS_TOUCH_SOUND", "0") == "1";
     bool debug = handcut::Setting("DEBUG", "0") == "1";
     auto pointerSmoothness = [] {
         return std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
     };
     int smoothness = pointerSmoothness();
+    const auto gazeRay = [&](AimRay head, int64_t now) {
+        if (gazeSource != framehands::GazeSource::Eyes) return head;
+        const auto ray = gazeAim.Step(head, eyeInput.Read(head), now);
+        if (!eyeAimWasReported || reportedEyeAim != gazeAim.UsingEyes()) {
+            eyeAimWasReported = true;
+            reportedEyeAim = gazeAim.UsingEyes();
+            std::fprintf(stderr, "fh-input: Gaze Assisted using %s\n",
+                         reportedEyeAim ? "SteamVR eye tracking" : "head aim (eye gaze unavailable)");
+        }
+        return ray;
+    };
     ft_conf::Watch settings;
     auto extraOverlayKeys = handcut::Setting("HANDS_TOUCH_OVERLAY_KEYS", "");
     int64_t nextOverlayScan = 0;
@@ -567,9 +585,6 @@ int main() {
     bool floatingGaze = false;
     std::vector<std::string> overlayKeys;
     std::vector<vr::VROverlayHandle_t> observedOverlays;
-    bool touchPressed = false;
-    int64_t touchReleaseAt = 0;
-    int64_t nextTouchReport = 0;
     int owner = -1;
     bool showing = false, pressed = false, initialized[2]{}, wasDashboard = false;
     uint32_t begins[2]{};
@@ -595,7 +610,6 @@ int main() {
     const auto calibrationRequest = hand_calibration::Runtime() / "hand-calibration-request";
     const auto calibrationStatus = hand_calibration::Runtime() / "hand-calibration-status";
     bool calibrationPaused = false;
-    bool touchNeedsClear = false;
     int64_t calibrationEndedAt = 0;
     auto releaseGrabLock = [&] {
         if (grabLockAt) {
@@ -630,11 +644,11 @@ int main() {
         if (pressed) Send(fd, "btn trigger 0");
         releaseGrabLock();
         stopGaze();
-        pressed = touchPressed = clickDragging = false;
+        pressed = clickDragging = false;
         owner = heldOwner = -1;
         pending[0] = pending[1] = seenSince[0] = seenSince[1] = 0;
         initialized[0] = initialized[1] = false;
-        sentAt = clickReleaseUntil = touchReleaseAt = 0;
+        sentAt = clickReleaseUntil = 0;
         aim.Reset();
         grabPose.reset();
     };
@@ -666,22 +680,53 @@ int main() {
     constexpr int64_t kPendingTimeoutNs = 600'000'000ll;
     fh::HeadPoseWriter headPose;
     headPose.Open();
-    for (; vr::VRSystem()->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd);
-         std::this_thread::sleep_for(std::chrono::milliseconds(12))) {
+    const auto wakeFile = hand_calibration::Runtime() / "hmd-wake";
+    bool hmdStandby = false;
+    int64_t nextActivityCheck = 0, lastWake = 0;
+    const auto clearStandbyInput = [&] {
+        quickMenu.Close();
+        directTouch.Reset(fd);
+        touchingPanel = false;
+        stopMenu();
+        resetInteraction();
+        menuGesture = {};
+    };
+    const auto noteWake = [&](int64_t now) {
+        hmdStandby = false;
+        if (lastWake && now - lastWake < 2'000'000'000) return;
+        lastWake = now;
+        clearStandbyInput();
+        hand_calibration::Write(wakeFile, std::to_string(now) + "\n");
+    };
+    bool hmdDisconnected = false;
+    int64_t lastHeadPose = 0;
+    for (;; std::this_thread::sleep_for(std::chrono::milliseconds(12))) {
         const int64_t now = NowNs();
+        quickMenu.PollCommand();
         vr::VREvent_t event;
         while (vr::VRSystem()->PollNextEvent(&event, sizeof event)) {
             if (event.eventType == vr::VREvent_Quit) goto done;
+            if (event.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd) {
+                if (event.eventType == vr::VREvent_EnterStandbyMode) hmdStandby = true;
+                if (event.eventType == vr::VREvent_LeaveStandbyMode) noteWake(now);
+            }
             if (event.eventType == vr::VREvent_SceneApplicationStateChanged ||
                 event.eventType == vr::VREvent_SceneApplicationChanged) nextGazeScene = 0;
             if (event.eventType == vr::VREvent_OverlayCreated ||
-                (mode == InteractionMode::Gaze && event.eventType == vr::VREvent_OverlayShown) ||
+                ((mode == InteractionMode::Gaze || touchOn) && event.eventType == vr::VREvent_OverlayShown) ||
                 event.eventType == vr::VREvent_OverlayFocusChanged) {
                 const auto target = event.data.overlay.overlayHandle;
-                if (target != vr::k_ulOverlayHandleInvalid &&
-                    std::find(observedOverlays.begin(), observedOverlays.end(), target) == observedOverlays.end()) {
-                    if (observedOverlays.size() == 64) observedOverlays.erase(observedOverlays.begin());
-                    observedOverlays.push_back(target);
+                if (target != vr::k_ulOverlayHandleInvalid) {
+                    char key[vr::k_unVROverlayMaxKeyLength]{};
+                    vr::VROverlay()->GetOverlayKey(target, key, sizeof key);
+                    const std::string_view name(key);
+                    if (name.find("framehands.touch.") != 0 && name.find("framehands.quick-touch.") != 0 &&
+                        std::find(observedOverlays.begin(), observedOverlays.end(), target) == observedOverlays.end()) {
+                        if (observedOverlays.size() == 128) observedOverlays.erase(observedOverlays.begin());
+                        observedOverlays.push_back(target);
+                    }
+                    if (touchOn && event.eventType == vr::VREvent_OverlayShown &&
+                        (name.find("valve.steam.") == 0 || name.find("system.dashboard") == 0)) gazeSurfaces.RequestDiscovery();
                 }
                 nextGazeSurfaces = 0;
             } else if (event.eventType == vr::VREvent_OverlayDestroyed) {
@@ -693,9 +738,31 @@ int main() {
                 nextGazeSurfaces = 0;
             }
         }
+        if (!vr::VRSystem()->IsTrackedDeviceConnected(vr::k_unTrackedDeviceIndex_Hmd)) {
+            if (!hmdDisconnected) {
+                hmdDisconnected = true;
+                lastHeadPose = 0;
+                clearStandbyInput();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            continue;
+        }
+        if (hmdDisconnected) {
+            hmdDisconnected = false;
+            noteWake(now);
+        }
+        if (now >= nextActivityCheck) {
+            nextActivityCheck = now + 300'000'000;
+            const auto activity = vr::VRSystem()->GetTrackedDeviceActivityLevel(vr::k_unTrackedDeviceIndex_Hmd);
+            if (activity == vr::k_EDeviceActivityLevel_Standby) hmdStandby = true;
+            else if (hmdStandby && activity == vr::k_EDeviceActivityLevel_UserInteraction) noteWake(now);
+        }
         if (hand_calibration::InputPaused(calibrationRequest, calibrationStatus, now)) {
             if (!calibrationPaused) {
                 stopMenu();
+                quickMenu.Close();
+                directTouch.Reset(fd);
+                touchingPanel = false;
                 resetInteraction();
                 Send(fd, "hide");
                 menuGesture = {};
@@ -706,7 +773,7 @@ int main() {
         if (calibrationPaused) {
             calibrationPaused = false;
             calibrationEndedAt = now;
-            touchNeedsClear = true;
+            lastHeadPose = 0;
         }
         if (settings.Changed(now)) {
             floatPointer = handcut::Setting("HANDS_FLOATING_POINTER", "1") != "0";
@@ -714,6 +781,8 @@ int main() {
             const bool newInteraction = framehands::InteractionEnabled();
             if (selection != mode || newInteraction != interactionEnabled) {
                 if (!menuRequestedAt) resetInteraction();
+                directTouch.Reset(fd);
+                touchingPanel = false;
                 mode = selection;
                 interactionEnabled = newInteraction;
                 touchOn = mode == InteractionMode::Touch;
@@ -723,9 +792,20 @@ int main() {
             if (twoFistMenu != newTwoFistMenu) {
                 twoFistMenu = newTwoFistMenu;
                 menuGesture = {};
+                if (!twoFistMenu && quickMenu.IsOpen()) {
+                    quickMenu.Close();
+                    resetInteraction();
+                }
                 if (menuRequestedAt) stopMenu();
             }
+            const int previousAnchor = quickMenu.AnchorSide();
+            quickMenu.RefreshSettings();
+            if (previousAnchor != quickMenu.AnchorSide()) {
+                aim.Reset();
+                gazeDot.Hide();
+            }
             touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
+            touchSound = handcut::Setting("HANDS_TOUCH_SOUND", "0") == "1";
             debug = handcut::Setting("DEBUG", "0") == "1";
             smoothness = pointerSmoothness();
             auto extra = handcut::Setting("HANDS_TOUCH_OVERLAY_KEYS", "");
@@ -756,8 +836,13 @@ int main() {
         vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount]{};
         vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(vr::TrackingUniverseRawAndUncalibrated, 0,
                                                         poses, vr::k_unMaxTrackedDeviceCount);
-        if (poses[0].bPoseIsValid) headPose.Write(NowNs(), poses[0].mDeviceToAbsoluteTracking.m);
+        if (poses[0].bPoseIsValid) {
+            if (lastHeadPose && now - lastHeadPose > 1'500'000'000) noteWake(now);
+            lastHeadPose = now;
+            headPose.Write(NowNs(), poses[0].mDeviceToAbsoluteTracking.m);
+        }
         const bool dashboard = vr::VROverlay()->IsDashboardVisible();
+        if (touchOn && dashboard && !wasDashboard) gazeSurfaces.RequestDiscovery();
         if (mode == InteractionMode::Gaze && dashboard != wasDashboard) {
             if (!menuRequestedAt) stopGaze();
             nextGazeScene = nextGazeSurfaces = 0;
@@ -774,12 +859,18 @@ int main() {
                 const auto &grip = hands.grip(s);
                 return measured[s] && grip.tracked && measured[s]->id == grip.handId ? grip.handId : 0u;
             };
-            const bool canToggle = !menuRequestedAt && !pressed && !gazeClick.Pressed() &&
+            const bool canToggle = !menuRequestedAt && !pressed && !directTouch.HasPress() && !gazeClick.Pressed() &&
                                    !(grabPose && grabPose->HoldingRelease(now));
             if (menuGesture.Step(left.captureNs == right.captureNs ? left.captureNs : 0, now,
                                  gripId(0), gripId(1), left.down, right.down, canToggle)) {
-                resetInteraction();
-                menuRequestedAt = now;
+                if (quickMenu.IsOpen()) {
+                    quickMenu.Close();
+                    resetInteraction();
+                } else if (quickMenu.Open(now)) {
+                    directTouch.Reset(fd);
+                    touchingPanel = false;
+                    resetInteraction();
+                }
             }
         }
         if (menuRequestedAt) {
@@ -809,6 +900,48 @@ int main() {
             }
             continue;
         }
+        if (quickMenu.IsOpen()) {
+            const auto &hmd = poses[vr::k_unTrackedDeviceIndex_Hmd].mDeviceToAbsoluteTracking;
+            const V viewer = Position(hmd);
+            const int anchorSide = quickMenu.AnchorSide();
+            const int inputSide = 1 - anchorSide;
+            std::optional<V> anchor;
+            if (side[anchorSide]) {
+                double palm[3];
+                side[anchorSide]->Palm(palm);
+                anchor = V{palm[0], palm[1], palm[2]};
+            }
+            pointer_pose::QuickMenuPointer input;
+            const auto &g = hands.pinch(inputSide);
+            // A closed anchor hand still holds the menu. Only the selecting hand's grip blocks input.
+            if (side[inputSide] && measured[inputSide] && g.tracked && !g.lost && g.handId == measured[inputSide]->id &&
+                now - g.captureNs <= kGestureStaleNs && !hands.grip(inputSide).down) {
+                input.hand = g.handId;
+                input.pinching = g.down;
+                if (mode == InteractionMode::Gaze) {
+                    const auto head = HeadGazeRay(viewer, {-hmd.m[0][2], -hmd.m[1][2], -hmd.m[2][2]});
+                    if (head) input.ray = gazeRay(*head, now);
+                } else {
+                    const auto &sample = *measured[inputSide];
+                    const auto &captureHead = hands.captureHead();
+                    const V knuckle = (Point(sample.p[5]) + Point(sample.p[9])) * 0.5;
+                    const V headRight{captureHead.m[0][0], captureHead.m[1][0], captureHead.m[2][0]};
+                    input.ray = aim.Step(knuckle, Position(captureHead), headRight, sample.right, sample.id,
+                                         sample.stereo, sample.captureNs, now, smoothness);
+                    if (touchOn && sample.stereo && !g.down) {
+                        input.fingertip = Point(sample.p[8]);
+                        input.captureNs = sample.captureNs;
+                        input.touchSound = touchSound;
+                    }
+                }
+            }
+            const auto menu = quickMenu.Step(anchor, viewer, input, now);
+            if (!quickMenu.IsOpen() || menu.toggleSteamVR) resetInteraction();
+            else if (menu.cursorDepth && input.ray) gazeDot.Place(*input.ray, *menu.cursorDepth, viewer);
+            else gazeDot.Hide();
+            if (menu.toggleSteamVR) menuRequestedAt = now;
+            continue;
+        }
         if (twoFistMenu && !interactionEnabled) continue;
         if (mode == InteractionMode::Gaze) {
             if (!dashboard && floatPointer && now >= nextGazeScene) {
@@ -827,14 +960,7 @@ int main() {
                 stopGaze();
                 continue;
             }
-            const bool eyes = gazeSource == framehands::GazeSource::Eyes;
-            const auto live = eyes ? gazeAim.Step(*head, eyeInput.Read(*head), now) : *head;
-            if (eyes && (!eyeAimWasReported || reportedEyeAim != gazeAim.UsingEyes())) {
-                eyeAimWasReported = true;
-                reportedEyeAim = gazeAim.UsingEyes();
-                std::fprintf(stderr, "fh-input: Gaze Assisted using %s\n",
-                             reportedEyeAim ? "SteamVR eye tracking" : "head aim (eye gaze unavailable)");
-            }
+            const auto live = gazeRay(*head, now);
             GazeHand pinch[2]{};
             for (int s = 0; s < 2; ++s) {
                 const auto &g = hands.pinch(s);
@@ -867,6 +993,49 @@ int main() {
             else if (cursor.button == GazeButton::Up) Send(fd, "btn trigger 0");
             if (!cursor.lockMouse) releaseGrabLock();
             continue;
+        }
+        if (touchOn && (dashboard || floatPointer) && poses[0].bPoseIsValid) {
+            if (now >= nextGazeSurfaces) {
+                gazeSurfaces.Refresh(overlayKeys, observedOverlays, now, true);
+                nextGazeSurfaces = now + 150'000'000ll;
+            }
+            std::array<pointer_pose::TouchFinger, 2> fingers{};
+            const bool pinching = hands.pinch(0).down || hands.pinch(1).down;
+            if ((!pinching && !pressed && !grabPose) || touchingPanel || directTouch.HasPress()) {
+                for (int i = 0; i < 2; ++i) {
+                    const auto *hand = measured[i];
+                    if (hand && hand->stereo && !hands.grip(i).down &&
+                        hand->captureNs > calibrationEndedAt &&
+                        !PhysicalControllerBusy(poses, *hand, controllers, now)) {
+                        const V tip = Point(hand->p[8]);
+                        const V base = Point(hand->p[5]);
+                        const double extension = Length(tip - base);
+                        fingers[i] = {hand->id, hand->captureNs, tip,
+                                      extension >= 0.047 && extension > Length(Point(hand->p[7]) - base)};
+                    }
+                }
+            } else if (touchingPanel) {
+                directTouch.Reset(fd);
+                touchingPanel = false;
+            }
+            const bool nearPanel = directTouch.Update(fingers, poses[0].mDeviceToAbsoluteTracking,
+                overlayKeys, gazeSurfaces.DiscoveredKeys(), observedOverlays, now, touchDebug);
+            if (nearPanel && !touchingPanel) {
+                if (showing && directTouch.TakePointer(owner, claimAt, claimedAt, now)) showing = false;
+                resetInteraction();
+                touchingPanel = true;
+            }
+            directTouch.Dispatch(fd, now, touchSound);
+            if (nearPanel) {
+                for (int i = 0; i < 2; ++i) {
+                    if (!hands.pinch(i).down) begins[i] = hands.pinch(i).begins, initialized[i] = true;
+                }
+                continue;
+            }
+            touchingPanel = false;
+        } else if (touchingPanel) {
+            directTouch.Reset(fd);
+            touchingPanel = false;
         }
         bool ready[2]{};
         for (int s = 0; s < 2; ++s) {
@@ -904,15 +1073,6 @@ int main() {
                 releasePinch(now);
         }
         const bool holdingRelease = grabPose && grabPose->HoldingRelease(now);
-        if (touchOn && touchDebug && pick < 0 && now >= nextTouchReport) {
-            nextTouchReport = now + 1'000'000'000ll;
-            std::fprintf(stderr,
-                         "fh-input touch: gated dashboard=%d fresh=%d hands=%d left=%d/%d right=%d/%d keys=%zu\n",
-                         int(dashboard), int(fresh), int(bool(side[0]) + bool(side[1])),
-                         int(side[0] && side[0]->stereo), int(ready[0]),
-                         int(side[1] && side[1]->stereo), int(ready[1]), overlayKeys.size());
-            std::fflush(stderr);
-        }
         int64_t newestPending = 0;
         for (int s = 0; s < 2; ++s) {
             const auto &g = hands.pinch(s);
@@ -949,7 +1109,7 @@ int main() {
         if (pick != owner || pick < 0) {
             if (owner >= 0 && owner != pick) pending[owner] = 0;
             if (pick < 0) pending[0] = pending[1] = 0;
-            if (pressed) Send(fd, "btn trigger 0"), pressed = touchPressed = false;
+            if (pressed) Send(fd, "btn trigger 0"), pressed = false;
             releaseGrabLock();
             if (showing) Send(fd, "hide"), showing = false;
             claimAt = claimedAt = 0;
@@ -975,162 +1135,7 @@ int main() {
             const auto handAim = aim.Step(knuckle, Position(captureHead), headRight, sample.right,
                                          sample.id, sample.stereo, sample.captureNs, now, smoothness);
             if (handAim) {
-                // Optional fingertip contact with a known SteamVR overlay.
-                // Contact is tested against real 3D overlay geometry, not a guessed
-                // fixed screen plane; SteamVR dispatches the virtual controller click.
-                const V tip = Point(h.p[8]);
-                const V fromHeadToTip = tip - Position(poses[0].mDeviceToAbsoluteTracking);
-                const double tipRange = Length(fromHeadToTip);
-                // Keep the head ray as a fallback. Its perspective can miss the
-                // panel even when the tracked fingertip is beside the surface.
-                const V towardTip = tipRange > 0.12 ? fromHeadToTip * (1.0 / tipRange) : handAim->direction;
-                bool touching = false;
-                int found = 0, visible = 0, intersections = 0, surfaceTransforms = 0, touchSpaceCode = -1;
-                double closestGap = 1e9;
-                double closestPlaneGap = 1e9, planeX = 0, planeY = 0, planeWidth = 0, planeHeight = 0;
-                std::string closestOverlay = "none";
-                V contactOrigin = tip - towardTip * 0.075, contactDir = towardTip;
-                if (touchOn && tipRange > 0.12 && !g.down && !grabPose) {
-                    const V head = Position(poses[0].mDeviceToAbsoluteTracking);
-                    const auto &rawHead = poses[0].mDeviceToAbsoluteTracking;
-                    vr::ETrackingUniverseOrigin touchSpace = vr::VRCompositor()->GetTrackingSpace();
-                    vr::TrackedDevicePose_t spaceHeadPose{};
-                    vr::VRSystem()->GetDeviceToAbsoluteTrackingPose(touchSpace, 0, &spaceHeadPose, 1);
-                    if (!spaceHeadPose.bPoseIsValid) {
-                        touchSpace = vr::TrackingUniverseRawAndUncalibrated;
-                        spaceHeadPose = poses[0];
-                    }
-                    touchSpaceCode = int(touchSpace);
-                    const auto &spaceHead = spaceHeadPose.mDeviceToAbsoluteTracking;
-                    auto pointInSpace = [&](V raw) {
-                        return Local(spaceHead, Unrotate(rawHead, raw - head));
-                    };
-                    auto directionInSpace = [&](V raw) {
-                        return Rotate(spaceHead, Unrotate(rawHead, raw));
-                    };
-                    auto queryFor = [&](V source, V direction) {
-                        vr::VROverlayIntersectionParams_t q{};
-                        q.eOrigin = touchSpace;
-                        const V p = pointInSpace(source), d = directionInSpace(direction);
-                        q.vSource = {{float(p.x), float(p.y), float(p.z)}};
-                        q.vDirection = {{float(d.x), float(d.y), float(d.z)}};
-                        return q;
-                    };
-
-                    // This OpenVR SDK has no GetGamepadFocusOverlay() on IVROverlay.
-                    // Probe keys discovered from SteamVR's current settings and logs.
-                    auto probe = [&](vr::VROverlayHandle_t target, const std::string &key) {
-                        if (target == vr::k_ulOverlayHandleInvalid) return;
-                        ++found;
-                        if (!vr::VROverlay()->IsOverlayVisible(target)) return;
-                        vr::VROverlayInputMethod method = vr::VROverlayInputMethod_None;
-                        if (vr::VROverlay()->GetOverlayInputMethod(target, &method) != vr::VROverlayError_None ||
-                            method != vr::VROverlayInputMethod_Mouse) return;
-                        ++visible;
-                        auto intersect = [&](V source, V direction, double sourceToTip) {
-                            auto query = queryFor(source, direction);
-                            vr::VROverlayIntersectionResults_t hit{};
-                            if (!vr::VROverlay()->ComputeOverlayIntersection(target, &query, &hit)) return;
-                            ++intersections;
-                            const double gap = double(hit.fDistance) - sourceToTip;
-                            if (std::abs(gap) < std::abs(closestGap)) {
-                                closestGap = gap;
-                                closestOverlay = key;
-                                contactOrigin = tip - direction * 0.075;
-                                contactDir = direction;
-                                // Stereo depth varies by centimetres. Keep the
-                                // press zone narrower than the release zone.
-                                touching = gap >= -0.040 && gap <= (touchPressed ? 0.090 : 0.050);
-                            }
-                        };
-                        intersect(head, towardTip, tipRange);
-
-                        // Query along the overlay's own normal through the tip.
-                        // This measures actual fingertip-to-surface distance and
-                        // keeps lateral fingertip movement at the same pixel.
-                        vr::HmdVector2_t center{};
-                        float width = 0;
-                        vr::HmdVector2_t mouseScale{};
-                        if (vr::VROverlay()->GetOverlayWidthInMeters(target, &width) == vr::VROverlayError_None &&
-                            vr::VROverlay()->GetOverlayMouseScale(target, &mouseScale) == vr::VROverlayError_None &&
-                            mouseScale.v[0] > 0) {
-                            center.v[0] = width * 0.5f;
-                            center.v[1] = width * mouseScale.v[1] / mouseScale.v[0] * 0.5f;
-                        }
-                        vr::HmdMatrix34_t surface{};
-                        if (vr::VROverlay()->GetTransformForOverlayCoordinates(
-                                target, touchSpace, center, &surface) ==
-                            vr::VROverlayError_None) {
-                            ++surfaceTransforms;
-                            const V outwardInSpace{-surface.m[0][2], -surface.m[1][2], -surface.m[2][2]};
-                            const V outward = Rotate(rawHead, Unrotate(spaceHead, outwardInSpace));
-                            const double n = Length(outward);
-                            if (n > 0.5) {
-                                const V normal = outward * (1.0 / n);
-                                const V delta = pointInSpace(tip) - Position(surface);
-                                const V axisX{surface.m[0][0], surface.m[1][0], surface.m[2][0]};
-                                const V axisY{surface.m[0][1], surface.m[1][1], surface.m[2][1]};
-                                const double planeGap = Dot(delta, outwardInSpace * (1.0 / n));
-                                if (std::abs(planeGap) < std::abs(closestPlaneGap)) {
-                                    closestPlaneGap = planeGap;
-                                    planeX = Dot(delta, axisX);
-                                    planeY = Dot(delta, axisY);
-                                    planeWidth = width;
-                                    planeHeight = center.v[1] * 2.0;
-                                }
-                                intersect(tip + normal * 0.30, normal * -1.0, 0.30);
-                                // If the ray misses our flat dashboard panel,
-                                // its transform and dimensions still provide a
-                                // bounded contact test at the fingertip.
-                                if (key == "framehands.dashboard" &&
-                                    width > 0 && center.v[1] > 0 &&
-                                    std::abs(Dot(delta, axisX)) <= width * 0.5 &&
-                                    std::abs(Dot(delta, axisY)) <= center.v[1] &&
-                                    std::abs(planeGap) < std::abs(closestGap)) {
-                                    closestGap = planeGap;
-                                    closestOverlay = key + " (plane)";
-                                    contactOrigin = tip + normal * 0.075;
-                                    contactDir = normal * -1.0;
-                                    touching = planeGap >= -0.040 &&
-                                               planeGap <= (touchPressed ? 0.090 : 0.050);
-                                }
-                            }
-                        }
-                    };
-                    std::vector<vr::VROverlayHandle_t> probed;
-                    for (const std::string &key : overlayKeys) {
-                        vr::VROverlayHandle_t target = vr::k_ulOverlayHandleInvalid;
-                        if (vr::VROverlay()->FindOverlay(key.c_str(), &target) != vr::VROverlayError_None) continue;
-                        probed.push_back(target);
-                        probe(target, key);
-                    }
-                    for (const auto target : observedOverlays) {
-                        if (std::find(probed.begin(), probed.end(), target) != probed.end()) continue;
-                        char key[vr::k_unVROverlayMaxKeyLength]{};
-                        vr::VROverlay()->GetOverlayKey(target, key, sizeof key);
-                        probe(target, key[0] ? key : "observed overlay");
-                    }
-                }
-                // Mono depth can be several centimetres wrong; keep the ray,
-                // but require stereo for physical contact with an overlay.
-                if (!h.stereo) touching = false;
-                if (touchOn && h.stereo && tipRange > 0.12 && !g.down && !grabPose && !touching &&
-                    sample.captureNs > calibrationEndedAt) touchNeedsClear = false;
-                if (touchOn && touchDebug && now >= nextTouchReport) {
-                    nextTouchReport = now + 1'000'000'000ll;
-                    std::fprintf(stderr,
-                                 "fh-input touch: owner=%s showing=%d tip=%.2fm pinch=%d space=%d keys=%zu observed=%zu found=%d visible=%d surfaces=%d intersections=%d closest=%s gap=%+.3fm plane=%+.3fm xy=%+.2f,%+.2fm size=%.2fx%.2fm contact=%d\n",
-                                 owner ? "right" : "left", int(showing), tipRange, int(g.down),
-                                 touchSpaceCode, overlayKeys.size(), observedOverlays.size(), found, visible, surfaceTransforms, intersections, closestOverlay.c_str(),
-                                 intersections ? closestGap : 99.0, surfaceTransforms ? closestPlaneGap : 99.0,
-                                 planeX, planeY, planeWidth, planeHeight, int(touching));
-                    std::fflush(stderr);
-                }
-                // Use the same ray for the virtual controller that detected
-                // contact, so its laser and click land on the tested overlay.
-                const bool touchAim = touchOn && (touching || touchPressed) && tipRange > 0.12;
-                if (touchAim) heldOwner = -1; // contact placement always wins
-                const AimRay liveAim = touchAim ? AimRay{contactOrigin, contactDir} : *handAim;
+                const auto &liveAim = *handAim;
                 if (pending[owner] && (now - pending[owner] >= kPendingTimeoutNs ||
                     pendingHand[owner] != sample.id)) {
                     pending[owner] = 0;
@@ -1139,16 +1144,16 @@ int main() {
                         releaseGrabLock();
                     }
                 }
-                if (pending[owner] && heldOwner != owner && !touchAim) {
+                if (pending[owner] && heldOwner != owner) {
                     heldAim = liveAim;
                     heldOwner = owner;
                 }
-                if (heldOwner == owner && pressed && !touchPressed && !clickDragging &&
+                if (heldOwner == owner && pressed && !clickDragging &&
                     now - pressAt >= kClickHoldNs && AimMoved(heldAim, liveAim))
                     clickDragging = true;
                 if (!pressed && !pending[owner] && now >= clickReleaseUntil) heldOwner = -1;
-                const bool holdClick = !touchAim && heldOwner == owner &&
-                    (pending[owner] || (pressed && !touchPressed && !clickDragging) ||
+                const bool holdClick = heldOwner == owner &&
+                    (pending[owner] || (pressed && !clickDragging) ||
                      now < clickReleaseUntil);
                 const auto &clickAim = holdClick ? heldAim : liveAim;
                 const PointerPose laser{clickAim.origin, AimRotation(clickAim.direction)};
@@ -1172,20 +1177,11 @@ int main() {
                 }
                 SendPoses(fd, laser, device);
                 sentRotation = device.rotation;
-                sentLaser = laser; sentAt = now; sentHandId = touchAim ? 0 : sample.id;
+                sentLaser = laser; sentAt = now; sentHandId = sample.id;
                 showPointer(owner, now);
                 if (!holdingRelease) claimPointer(now);
-                if (!holdingRelease && showing && !pressed && !grabLockAt && touchOn && touching &&
-                    !touchNeedsClear && now >= touchReleaseAt) {
-                    Send(fd, "btn trigger 1"); pressed = touchPressed = true; pressAt = now;
-                }
-                if (touchPressed) {
-                    if (!touching && now - pressAt > 70'000'000ll) {
-                        Send(fd, "btn trigger 0");
-                        pressed = touchPressed = false;
-                        touchReleaseAt = now + 130'000'000ll;
-                    }
-                }
+                if (touchOn && showing && !pressed && !pending[owner] && !grabPose)
+                    directTouch.RememberPinchAim(owner, clickAim, now);
                 if (!holdingRelease && showing && !pressed && !claimAt && claimedAt &&
                     now - claimedAt >= 60'000'000ll && pending[owner] &&
                     now - pending[owner] < kPendingTimeoutNs) {
@@ -1216,17 +1212,19 @@ int main() {
                         }
                     }
                 }
-                if (pressed && !touchPressed && !grabPose &&
+                if (pressed && !grabPose &&
                     (!g.down || now-g.beginNs > 4'000'000'000ll) && now-pressAt > 50'000'000ll)
                     releasePinch(now);
             }
         }
     }
 done:
+    directTouch.Destroy(fd);
     Send(fd, "btn trigger 0");
     if (menuButtonDown) Send(fd, "btn system 0");
     releaseGrabLock();
     Send(fd, "hide");
+    quickMenu.Destroy();
     gazeDot.Destroy();
     close(fd);
     vr::VR_Shutdown();

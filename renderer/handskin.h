@@ -32,8 +32,6 @@ constexpr int kFromMediaPipe[21] = {0, 1, 2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 1
 // The model by its name (HANDS_VIEW_MODEL: handasset::kModel's), or -1.
 int FindModel(const char *name);
 
-// Show recognized index-thumb contact on the overlay's copy of the hand.
-void ShowPinch(handcut::Hand &hand, const handcut::Gesture &pinch);
 
 struct Bones {
     int model = 0;          // handasset::kModel's

@@ -1,5 +1,6 @@
 # Tab, key, label, default if absent from default.conf, input, services to reload
 Pointer	HANDS_FLOATING_POINTER	Pointer on floating windows	1	1|0	-
+Pointer	HANDS_QUICK_MENU_HAND	Quick menu hand	right	left|right	-
 Pointer	HANDS_PINCH_BEGIN	Pinch start distance (m)	0.025	.012:.035	-
 Pointer	HANDS_PINCH_END	Pinch release distance (m)	0.045	.025:.08	-
 Pointer	HANDS_PINCH_DIP	Detect quick pinch taps	0	0|1	-
@@ -33,6 +34,7 @@ Visuals	HANDS_VIEW_HOLD	Hold a lost hand overlay (s)	3	0:30	-
 Other	AUTO_RECOVER	Automatically recover stalled tracking	1	1|0	watchdog
 Other	DEBUG	Verbose service diagnostics	0	0|1	camd,track,view
 Other	HANDS_TOUCH_DEBUG	Direct Touch diagnostics	0	0|1	-
+Other	HANDS_TOUCH_SOUND	Direct Touch tap sound	0	0|1	-
 Other	HANDS_FLAG_BUFFER	Keep a diagnostic crop buffer in RAM	0	0|1	track
 Other	HANDS_FLAG_SECONDS	Diagnostic buffer duration (s)	12	1:60	track
 Other	HANDS_FLAG_CROP	Diagnostic crop size (px)	224	64:512	track

@@ -1,6 +1,6 @@
 # Hand tracking pipeline
 
-`fh-camd` (`camd/`, derived from Frametop's `ft-camd`) attaches to Steam Frame XRService's existing tracking cameras. It uses the V4L2 dequeue tracepoint and `pidfd_getfd` to read their DMA-BUFs without taking ownership of the cameras. The broker's file capabilities are needed only during setup and are dropped before the frame-copy loop. Its private ring is `/run/user/$UID/framehands/cam-ring` (`camd/fhring.h`).
+FrameHands builds a read-only camera hook from the pinned [UmeFrame camera tap](https://github.com/Minty245/UmeFrame/blob/e5ca07ae9df91d70e44e90c5563a96115c7f9c89/docs/CAMTAP.md). Its user-level SteamVR drop-in loads the hook in XRService, where it passes camera buffers to `fh-camera-receiver` through a private Unix socket. XRService still owns the cameras and their settings. The receiver keeps the existing `/run/user/$UID/framehands/cam-ring` format (`camd/fhring.h`) and exits when hand tracking is switched off. The hook remains idle until the receiver returns.
 
 `fh-hands` reads the ring and the Frame's factory calibration from `/persist/xrservice.json` and `/persist/device_config.json`. All backends write the same hand and gesture formats using the sequence locks in `include/fh_shm.hpp`. FrameHands uses those formats for Aim & Pinch, Direct Touch, gaze, window manipulation, gesture rules and hand visuals.
 
@@ -37,7 +37,7 @@ journalctl --user -u framehands-track.service -n 50 --no-pager
 
 The journal identifies the active tracking backend. Each status report shows camera sets per second, tracker step time, dequeue-to-publication latency (median and 95th percentile), CPU use and stereo residual in millimetres. Legacy also reports separate palm and landmark inference timings. Dequeue to publication runs from the camera broker's dequeue timestamp to the shared hand and gesture data.
 
-After suspend or a camera clock change, the tracker clears the stale capture deadlines and poses. Mercury can use fresh synchronized upper-camera frames if the side pair falls behind, then switch back once side timing is stable. With automatic recovery on, the watchdog restarts the tracker if the cameras are still delivering frames but publication stays below 4 Hz. A persistent stall can also restart the FrameHands camera broker.
+After headset standby, system suspend, or a gap in camera delivery, the tracker clears stale capture deadlines and poses. Mercury can use fresh synchronized upper-camera frames if the side pair falls behind, then switch back once side timing is stable. With automatic recovery on, a confirmed wake restarts the enabled FrameHands tracking, camera, hand overlay, and input services once. The watchdog also handles stalls during normal use if the cameras are still delivering frames but publication stays below 4 Hz.
 
 After SteamOS or SteamVR updates, run `framehands doctor` and check that the tracker journal reports the selected backend. Try sleep and wake, both hands, pinches, tracking near the edge of the camera overlap, and holding a hand still while turning your head. For rendering, check `journalctl --user -u framehands-view.service -n 30 --no-pager` with debug logging enabled and compare draws per second while curling the fingers with the wrist still.
 

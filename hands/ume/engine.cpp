@@ -122,8 +122,15 @@ extern "C" EXPORT bool fh_ume_step_v1(void *engine, const UmeImage *images, int6
 
 extern "C" EXPORT bool fh_ume_step_v2(void *engine, const UmeImage *images, int64_t capture_ns,
                                        const float (*head)[4], const UmeHand *stereo_seeds, UmeHand *hands) {
+    return fh_ume_step_v3(engine, images, capture_ns, head, stereo_seeds, hands, nullptr);
+}
+
+extern "C" EXPORT bool fh_ume_step_v3(void *engine, const UmeImage *images, int64_t capture_ns,
+                                       const float (*head)[4], const UmeHand *stereo_seeds, UmeHand *hands,
+                                       int *view_counts) {
     auto &state = *static_cast<Engine *>(engine);
     hands[0] = hands[1] = {};
+    if (view_counts) view_counts[0] = view_counts[1] = 0;
     try {
         if (!state.tracker) {
             std::string error;
@@ -171,12 +178,13 @@ extern "C" EXPORT bool fh_ume_step_v2(void *engine, const UmeImage *images, int6
             hand.tracked = std::all_of(joints.begin(), joints.end(), [](fht::Vec3 v) {
                 return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
             });
-            if (hand.tracked)
-                for (size_t j = 0; j < joints.size(); ++j) {
-                    hand.joints[j][0] = joints[j].x;
-                    hand.joints[j][1] = joints[j].y;
-                    hand.joints[j][2] = joints[j].z;
-                }
+            if (!hand.tracked) continue;
+            if (view_counts) view_counts[side] = result.hands[side].camera_views;
+            for (size_t j = 0; j < joints.size(); ++j) {
+                hand.joints[j][0] = joints[j].x;
+                hand.joints[j][1] = joints[j].y;
+                hand.joints[j][2] = joints[j].z;
+            }
         }
         return true;
     } catch (const std::exception &exception) {

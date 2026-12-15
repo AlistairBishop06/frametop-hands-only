@@ -121,7 +121,7 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
             *tri = norm(h->pts[kThumbTip] - h->pts[f]);
             *fit = h->fit.valid ? norm(h->fit.pts[kThumbTip] - h->fit.pts[f]) : -1;
             if (p_.fitted && *fit >= 0) return *fit;
-            if (p_.triangulated) return *tri;
+            if (p_.triangulated || h->ume) return *tri;
             return *world >= 0 ? *world : mercury_gap(*h, f, *tri);
         };
         double unused_tri, unused_fit;
@@ -156,10 +156,8 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
         for (int k = 0; k < 4; ++k) curl[s][k] = curled ? f[k] : -1;
         const bool fist = p_.fist_curl > 0 && curled && f[0] < p_.fist_curl && f[1] < p_.fist_curl &&
                           (!h->mercury || std::max(f[2], f[3]) < p_.fist_curl + 0.10);
-        // A distinct index close can be a few millimetres wide in the solver.
-        // Require a recent closing motion and separation from the middle tip.
-        const bool assisted = h->mercury && tip == 8 && d < p_.begin_m + 0.010 && d + 0.010 < other_d[s];
-        const bool try_dip = p_.dip || assisted;
+        // A quick UmeTrack index tap needs less reopening before it can repeat.
+        const double tap_end = h->ume && tip == 8 ? std::min(p_.end_m, p_.begin_m + 0.010) : p_.end_m;
         // Where the pinch is, for drags: the index and middle knuckles, which hold still while
         // the fingers open and close. The point between the tips moved 1-2 cm as a pinch
         // opened, so every release dragged the pointer off what it pressed (headset test,
@@ -191,7 +189,7 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
         if (!down) {
             // a close held back (palm down) has to open again before a pinch can begin, so
             // turning the hand with the fingers still closed doesn't start one
-            const double arm_gap = h->mercury ? std::min(p_.end_m, p_.begin_m + 0.009) : p_.end_m;
+            const double arm_gap = h->mercury ? std::min(p_.end_m, p_.begin_m + 0.009) : tap_end;
             if (d > arm_gap && (!h->mercury || h->frames >= 3)) held_[s] = false;
             if (grips(h->id) || other_down(h->id)) {
                 // closed, or the other pinch is down on it: no pinch until it opens
@@ -207,8 +205,8 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
                 ++held_back[s];
             } else if (d < p_.begin_m && !held_[s]) {
                 begin(false);
-            } else if (try_dip && own && !held_[s] && palm_down[s] <= p_.palm_down_max &&
-                       dip_fires(s, t_ns, d, other_d[s], palm, assisted)) {
+            } else if (p_.dip && own && !held_[s] && palm_down[s] <= p_.palm_down_max &&
+                       dip_fires(s, t_ns, d, other_d[s], palm)) {
                 begin(true);
             }
         } else {
@@ -216,32 +214,31 @@ void Pinch::update(const std::vector<const Hand *> &hands, const std::vector<See
                 dip_min_[s] = std::min(dip_min_[s], d);
                 if (d < p_.begin_m) dip_[s] = false;   // the fingers met: an ordinary pinch from here (drags)
             }
+            const bool drag = (t_ns - int64_t(o.begin_ns)) / 1e9 >= p_.drag_s;
             if (dip_[s]) {
                 // began on a dip and the fingers haven't met: it ends once they spring back
-                if (d > std::min(p_.end_m, dip_min_[s] + p_.dip_rebound_m)) {
+                if (d > std::min(tap_end, dip_min_[s] + p_.dip_rebound_m)) {
                     if (++open_frames_[s] >= p_.end_frames) end(s, t_ns, false);
                 } else {
                     open_frames_[s] = 0;
                 }
-            } else if (d > p_.end_m) {
-                // past end_m for end_frames; a drag also clearly open, or open a while (see PinchParams)
+            } else if (d > (drag ? p_.end_m : tap_end)) {
+                // Require consecutive open samples. A held drag also needs a sustained or wider opening.
                 if (open_frames_[s]++ == 0) open_since_[s] = t_ns;
-                const bool drag = (t_ns - int64_t(o.begin_ns)) / 1e9 >= p_.drag_s;
                 if (open_frames_[s] >= p_.end_frames &&
                     (!drag || d > p_.drag_open_m || (t_ns - open_since_[s]) / 1e9 >= p_.drag_open_s - 1e-6))
                     end(s, t_ns, false);
-            } else if (d < p_.drag_reclose_m || (t_ns - int64_t(o.begin_ns)) / 1e9 < p_.drag_s) {
+            } else if (d < p_.drag_reclose_m || !drag) {
                 open_frames_[s] = 0;   // closed again (a drag: firmly)
             }
         }
         last_fist_[s] = fist;
-        if (p_.dip || (h->mercury && tip == 8)) recent_[s].push_back({t_ns, d, palm});
+        if (p_.dip) recent_[s].push_back({t_ns, d, palm});
     }
 }
 
-bool Pinch::dip_fires(int s, int64_t t_ns, double d, double other, const V3 &palm, bool assisted) const {
-    const double max_gap = assisted ? std::max(p_.dip_max_m, p_.begin_m + 0.010) : p_.dip_max_m;
-    if (d >= max_gap || (p_.other_finger && other >= 0 && other < p_.dip_other_min_m)) return false;
+bool Pinch::dip_fires(int s, int64_t t_ns, double d, double other, const V3 &palm) const {
+    if (d >= p_.dip_max_m || (p_.other_finger && other >= 0 && other < p_.dip_other_min_m)) return false;
     // the highest distance within dip_win_s, and the palm's travel over the last 150 ms
     double high = 0;
     const Sample *old = nullptr;
@@ -251,9 +248,7 @@ bool Pinch::dip_fires(int s, int64_t t_ns, double d, double other, const V3 &pal
         if (!old && age <= 0.15) old = &x;
     }
     const double speed = old ? norm(palm - old->palm) / std::max((t_ns - old->t_ns) / 1e9, 1e-3) : 0;
-    const double drop = assisted ? std::max(p_.dip_drop_m, 0.010) : p_.dip_drop_m;
-    const double fraction = assisted ? std::min(p_.dip_rel, 0.25) : p_.dip_rel;
-    return high - d >= drop && d <= high * (1 - fraction) && high <= kDipFromMax && speed < p_.dip_speed_max;
+    return high - d >= p_.dip_drop_m && d <= high * (1 - p_.dip_rel) && high <= kDipFromMax && speed < p_.dip_speed_max;
 }
 
 void Pinch::end(int s, int64_t t_ns, bool lost) {

@@ -19,6 +19,7 @@ struct PinchParams {
     // (0.035 before): taps and pinches let go while still held (user, 2026-10-11, gaze + hands: ends
     // came at 4-6 cm); these four were the headset's HANDS_PINCH_* settings since, now everyone's.
     double end_m = 0.045;
+    // For a quick UmeTrack index tap, use at most a 10 mm gap above begin_m.
     int end_frames = 2;       // processed frames in a row past end_m before it ends, so one
                               // noisy frame doesn't drop a drag
     double grace_s = 0.25;    // a pinching hand lost this long ends its pinch (FH_PINCH_LOST)
@@ -145,7 +146,7 @@ private:
         double d;
         V3 palm;
     };
-    bool dip_fires(int s, int64_t t_ns, double d, double other, const V3 &palm, bool assisted) const;
+    bool dip_fires(int s, int64_t t_ns, double d, double other, const V3 &palm) const;
     std::deque<Sample> recent_[2];
     int recent_id_[2] = {0, 0};
     bool dip_[2] = {false, false};      // the pinch down began on a dip and hasn't reached begin_m

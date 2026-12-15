@@ -872,40 +872,25 @@ void TestBoneRoll() {
     CHECK(before[6][0] * after[6][0] + before[6][1] * after[6][1] + before[6][2] * after[6][2] > 0.99);
 }
 
-void TestPinchDisplay() {
-    for (bool right : {false, true}) {
+void TestTrackedFingertipGap() {
+    for (bool right : {false, true}) for (bool ume : {false, true}) {
         auto tracked = Demo("pinch", right);
         tracked.nativePose = true;
+        tracked.umePose = ume;
         tracked.id = 8;
         tracked.captureNs = 1'000'000'000;
-        // Model lag leaves the rendered index extended while a pinch is down.
-        for (int j = 6; j <= 8; ++j) tracked.p[j][0] += (right ? 0.009f : -0.009f) * (j - 5);
+        // A slight gap in the tracked pose should remain visible through playback.
+        for (int j = 6; j <= 8; ++j) tracked.p[j][0] += (right ? 0.007f : -0.007f) * (j - 5);
         const double gap = Dist(tracked.p[4], tracked.p[8]);
-        CHECK(gap > 0.015);
-        auto drawn = tracked;
-        handcut::Gesture gesture;
-        gesture.tracked = gesture.down = true;
-        gesture.handId = tracked.id;
-        gesture.captureNs = tracked.captureNs - 1;
-        handskin::ShowPinch(drawn, gesture);
-        NEAR(Dist(drawn.p[4], drawn.p[8]), gap, 1e-6);
-        gesture.captureNs = tracked.captureNs;
-        handskin::ShowPinch(drawn, gesture);
-        CHECK(Dist(drawn.p[4], drawn.p[8]) < 0.008);
-        for (int j : {0, 1, 5, 9, 13, 17}) NEAR(Dist(drawn.p[j], tracked.p[j]), 0, 1e-6);
-        for (int j : {2, 3, 4, 6, 7, 8})
-            NEAR(Dist(drawn.p[j], drawn.p[j - 1]), Dist(tracked.p[j], tracked.p[j - 1]), 1e-6);
-        // The gesture file can arrive one overlay tick after the pose file.
+        CHECK(gap > 0.010 && gap < 0.045);
         handhold::Side hold;
         const int64_t start = tracked.captureNs + 30'000'000;
         hold.Update(&tracked, 1, start, {});
-        hold.Update(&tracked, 1, start + 10'000'000, {}, &gesture);
-        const auto *pinched = hold.Update(&tracked, 1, start + 30'000'000, {}, &gesture);
-        CHECK(pinched && Dist(pinched->p[4], pinched->p[8]) < 0.008);
-        drawn = tracked;
-        gesture.down = false;
-        handskin::ShowPinch(drawn, gesture);
-        NEAR(Dist(drawn.p[4], drawn.p[8]), gap, 1e-6);
+        tracked.captureNs += 33'000'000;
+        hold.Update(&tracked, 2, start + 33'000'000, {});
+        const auto *shown = hold.Update(&tracked, 2, start + 100'000'000, {});
+        CHECK(shown);
+        if (shown) NEAR(Dist(shown->p[4], shown->p[8]), gap, 1e-6);
     }
 }
 
@@ -917,7 +902,7 @@ int main() {
     TestUmePlayback();
     TestUmeFingerMotion();
     TestBoneRoll();
-    TestPinchDisplay();
+    TestTrackedFingertipGap();
     TestRobot();
     TestMesh();
     TestModels();

@@ -14,6 +14,33 @@ struct Stamp {
 
 inline constexpr uint64_t kUmeSkewNs = 4'000'000;
 
+class CaptureGap {
+public:
+    // A headset can stop sending camera frames without suspending Linux.
+    // Reset once when they return, then rearm after normal flow resumes.
+    uint64_t Observe(uint64_t dequeue) {
+        if (!dequeue || dequeue <= last_) return 0;
+        const auto previous = last_;
+        last_ = dequeue;
+        if (!previous) return 0;
+        const auto gap = dequeue - previous;
+        if (gap <= 150'000'000) {
+            normal_ = std::min(normal_ + 1, 3u);
+            if (normal_ == 3) armed_ = true;
+            return 0;
+        }
+        normal_ = 0;
+        if (!armed_ || gap < 550'000'000) return 0;
+        armed_ = false;
+        return gap;
+    }
+
+private:
+    uint64_t last_ = 0;
+    unsigned normal_ = 0;
+    bool armed_ = true;
+};
+
 template<size_t Views, size_t Slots>
 std::array<Stamp, Views> latest_ume_set(const std::array<std::array<Stamp, Slots>, Views> &cameras,
                                         uint64_t earliest, bool require_sides = false) {

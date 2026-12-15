@@ -13,7 +13,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 APP = Path(__file__).resolve().parents[1]
-STATUS = Path.home() / ".cache/framehands/update-status"
+STATUS = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{getattr(os, 'getuid', lambda: 0)()}") / "framehands/update-status"
 REPO_API = "https://api.github.com/repos/AlistairBishop06/frametop-hands-only"
 API = REPO_API + "/releases"
 CONFIG = Path.home() / ".config/framehands/config"
@@ -21,8 +21,15 @@ TAG = re.compile(r"v(\d+)\.(\d+)\.(\d+)(?:-dev\.(\d+))?$")
 
 
 def report(value):
-    STATUS.parent.mkdir(parents=True, exist_ok=True)
-    STATUS.write_text(value + "\n")
+    STATUS.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=STATUS.parent, delete=False) as stream:
+        temp = Path(stream.name)
+        try:
+            stream.write(value + "\n")
+            stream.close()
+            temp.replace(STATUS)
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def fetch(url):
@@ -109,11 +116,6 @@ def newer(tag, selected_channel, *, allow_rollback=True):
 
 
 def install(tag, assets):
-    # The dashboard supplies a pipe, never a password file or argument.
-    auth_fd = 3 if os.environ.get("FRAMEHANDS_SUDO_FD") == "3" else None
-    if auth_fd is None and subprocess.run(["sudo", "-n", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        report("SUDO REQUIRED")
-        return 2
     report("DOWNLOADING")
     with tempfile.TemporaryDirectory(prefix="framehands-update-") as temp:
         root = Path(temp)
@@ -133,10 +135,10 @@ def install(tag, assets):
         installer = root / "release/install.sh"
         if not installer.is_file():
             raise ValueError("release installer missing")
+        if not (root / "release/scripts/camera-hook.py").is_file():
+            raise ValueError("This older release requires sudo. Choose a newer release.")
         report("INSTALLING")
-        result = subprocess.run(["bash", str(installer)], cwd=root / "release",
-                                env={**os.environ, "FRAMEHANDS_NONINTERACTIVE": "1"},
-                                pass_fds=(auth_fd,) if auth_fd is not None else ())
+        result = subprocess.run(["bash", str(installer)], cwd=root / "release", stdin=subprocess.DEVNULL)
         if result.returncode:
             raise RuntimeError(f"installer exited {result.returncode}")
     report("RESTART HEADSET")

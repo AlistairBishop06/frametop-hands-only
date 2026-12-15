@@ -117,6 +117,31 @@ class ControlTests(unittest.TestCase):
             self.assertIn("error\tHANDS_TRACKING_HZ", output.getvalue())
             ctl.assert_not_called()
 
+    def test_quick_menu_hand_previews_and_saves_without_restarting(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
+             patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "active", return_value=True), \
+             patch.object(cli, "ctl") as ctl, patch.object(cli.signal, "signal"), \
+             patch.object(cli.sys, "stdout", new_callable=io.StringIO) as output:
+            key = "HANDS_QUICK_MENU_HAND"
+            self.assertEqual(cli.advanced_options()[key][0], "right")
+
+            def commands():
+                yield f"preview\t{key}\tleft\n"
+                self.assertEqual(cli.config()[key], "left")
+                self.assertFalse(cli.CONFIG.exists())
+                yield f"preview\t{key}\tboth\n"
+                self.assertEqual(cli.config()[key], "left")
+                yield "save\n"
+                yield "reset\n"
+                self.assertEqual(cli.config()[key], "right")
+                yield "cancel\n"
+
+            with patch.object(cli.sys, "stdin", commands()):
+                cli.advanced_session()
+            self.assertEqual(cli.config()[key], "left")
+            self.assertIn(f"error\t{key}", output.getvalue())
+            ctl.assert_not_called()
+
     def test_preview_batch_reloads_each_affected_service_once(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(cli, "CONFIG", Path(temp) / "config"), \
              patch.object(cli, "RUN", Path(temp) / "run"), patch.object(cli, "GAME_PAUSE", Path(temp) / "paused"), \
@@ -339,6 +364,17 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(cli.main(["two-fist-menu", "on"]), 0)
             self.assertFalse(any(c[0] == "start" for c in commands))
 
+    def test_quick_menu_options_save_without_restarting_input(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cli, "CONFIG", Path(tmp) / "config"), \
+             patch.object(cli, "ctl") as ctl:
+            self.assertEqual(cli.main(["quick-menu-items", "overlay,colour,model"]), 0)
+            self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_QUICK_MENU_ITEMS"], "overlay,colour,model")
+            self.assertEqual(cli.main(["quick-menu-items", "overlay,unknown"]), 1)
+            self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_QUICK_MENU_ITEMS"], "overlay,colour,model")
+            self.assertEqual(cli.main(["quick-menu-items", "none"]), 0)
+            self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_QUICK_MENU_ITEMS"], "none")
+            ctl.assert_not_called()
+
     def test_visuals_toggle_only_starts_and_stops_the_view(self):
         commands = []
         def fake_ctl(*args, **_kwargs):
@@ -420,6 +456,26 @@ class ControlTests(unittest.TestCase):
             struct.pack_into("<Q", header, 40, 1)
             ring.write_bytes(header)
             self.assertIsNone(cli.camera_activity())
+
+    def test_confirmed_wake_recovers_when_broker_has_no_frames(self):
+        recovery = cli.TrackingRecovery()
+        stream = ((11, 22), [(100, True), (4, False)])
+        for now in (10, 12, 14):
+            self.assertEqual(recovery.observe(now, stream, 200), ())
+        self.assertEqual(recovery.observe(16, stream, 200, wake=16), ())
+        self.assertEqual(recovery.observe(18, stream, 202, wake=16), cli.UNITS)
+        self.assertEqual(recovery.observe(22, None, None, wake=15), ())
+        self.assertEqual(recovery.observe(24, None, None, wake=15), ())
+
+    def test_wake_recovers_every_worker_even_when_tracker_publication_looks_healthy(self):
+        recovery = cli.TrackingRecovery()
+        for now in (10, 12, 14, 16, 18):
+            stream = ((11, 22), [(now * 30, True)])
+            # A second signal from the same wake does not cause a second restart.
+            wake = None if now == 10 else 12 if now <= 14 else 13
+            self.assertEqual(recovery.observe(now, stream, now * 60, wake=wake),
+                             cli.UNITS if now == 14 else ())
+        self.assertIsNone(recovery.wake_pending)
 
     def test_watchdog_is_only_enabled_when_tracking_is_autostarted(self):
         from types import SimpleNamespace
