@@ -1506,8 +1506,6 @@ int main(int argc, char **argv) {
                     if (hand.umePose)
                         for (const auto &sample : hands.seen())
                             if (sample.id == hand.id) hand = sample;
-            if (!smooth)
-                for (handcut::Hand &hand : shown) handskin::ShowPinch(hand, hands.pinch(hand.right));
             frame = hands.frame();
         }
         double eyes[2][3];
@@ -1531,7 +1529,7 @@ int main(int argc, char **argv) {
             // the pose to draw: the tracked one, blended in; a lost one held still a while
             const handcut::Hand *h = tracked;
             if (why || demo || !smooth) s.hold.Reset();
-            else h = s.hold.Update(tracked, frame, now, holdK, &hands.pinch(si));
+            else h = s.hold.Update(tracked, frame, now, holdK);
             if (!why && !h) why = "not tracked";
             if (h && h != tracked) h->Palm(palm);
             // a finished buffer goes up, with the square it was drawn for (shown unless the hand went)

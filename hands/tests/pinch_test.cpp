@@ -59,8 +59,10 @@ struct Run {
     V3 shift{0, 0, 0}, velocity{0, 0, 0};   // the hand's offset and its motion, m/s
     double middle_gap = 0;
     int curled = 0;
+    bool ume = false;
     void Step(double d, bool fist = false) {
         Hand h = MakeHand(d, fist, shift, middle_gap, curled);
+        h.ume = ume;
         shift = shift + velocity * (kFrame / 1e9);
         const std::vector<const Hand *> hands{&h};
         grip.update(hands, {}, t, pinch.holding(t));
@@ -107,6 +109,33 @@ void TestDefaults() {
     for (int k = 0; k < 30; ++k) open.Step(0.01);
     open.Step(0.07), open.Step(0.07);
     CHECK(!open.down() && open.lost == 0, "defaults: a drag opened to 7 cm ends on the second frame");
+}
+
+void TestLightUmeTrackPinch() {
+    PinchParams params;
+    params.other_finger = 12;
+    Run tap{Pinch(params), Grip()};
+    tap.ume = true;
+    tap.middle_gap = 0.070;
+    tap.Step(0.037);
+    tap.Step(0.027);
+    CHECK(!tap.down(), "approach above the measured start threshold does not click");
+    for (int i = 0; i < 2; ++i) {
+        tap.Step(0.023);
+        CHECK(tap.down(), "a light pinch crosses the measured start threshold");
+        tap.Step(0.037);
+        CHECK(tap.down(), "a single open frame is ignored");
+        tap.Step(0.037);
+        CHECK(!tap.down(), "a small opening releases a quick UmeTrack click");
+    }
+    CHECK(tap.begins == 2 && tap.ends == 2 && tap.lost == 0, "two light pinches click once each");
+
+    tap.Step(0.023);
+    for (int i = 0; i < 12; ++i) tap.Step(0.023);
+    for (int i = 0; i < 8; ++i) tap.Step(0.037);
+    CHECK(tap.down(), "a small opening keeps a held UmeTrack drag active");
+    tap.Step(0.070), tap.Step(0.070);
+    CHECK(!tap.down() && tap.ends == 3, "a wider opening releases the drag");
 }
 
 void TestDragSpike() {
@@ -319,7 +348,8 @@ static void TestMercuryPinch() {
     CHECK(step(0.020, 0.055, true, 0.070), "a one-frame open reading does not release");
     CHECK(!step(0.022, 0.054, true, 0.070), "observed opening ends a pinch");
     CHECK(!step(0.065, -1, false, 0.080), "an open single-view hand does not click");
-    CHECK(step(0.029, -1, false, 0.065), "a quick, distinct single-view near-close starts an index pinch");
+    CHECK(!step(0.029, -1, false, 0.065), "a single-view near-close does not substitute for the measured pinch threshold");
+    CHECK(step(0.023, -1, false, 0.065), "measured contact starts a single-view pinch");
     CHECK(step(0.055, -1, false, 0.080), "a single-frame opening still holds the pinch");
     CHECK(!step(0.060, -1, false, 0.082), "single-view tap ends on opening");
     CHECK(!step(0.065, -1, false, 0.080), "arm the pinch with open fingers");
@@ -335,7 +365,7 @@ static void TestMercuryPinch() {
           "adjacent stereo landmarks can verify contact when the solver disagrees");
     pinch = Pinch(p);
     CHECK(!step(0.044, -1, true, 0.073), "start a near-contact motion");
-    CHECK(step(0.032, -1, true, 0.063), "a deliberate closing motion can also help in stereo");
+    CHECK(!step(0.032, -1, true, 0.063), "a closing motion alone does not start a stereo pinch");
     pinch = Pinch(p);
     CHECK(!step(0.060, -1, false, 0.080), "arm before a brief fist-like frame");
     CHECK(!step(0.019, -1, false, 0, 0b1111), "a fist-like frame cannot start a pinch");
@@ -353,6 +383,7 @@ int main() {
     TestDip();
     TestFistGuard();
     TestDefaults();
+    TestLightUmeTrackPinch();
     TestMercuryPinch();
     if (failures) {
         std::printf("%d failures\n", failures);

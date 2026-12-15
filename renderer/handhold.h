@@ -15,7 +15,6 @@
 #pragma once
 
 #include "hand_stabilizer.h"
-#include "handskin.h"
 #include "ume_playback.h"
 
 #include <algorithm>
@@ -82,8 +81,7 @@ class Side {
 public:
     // Once per tick: the tracked hand now (null: not tracked), the hands frame counter (handcut::Hands
     // ::frame()), now (CLOCK_MONOTONIC ns). The pose to draw, or null: nothing to draw.
-    const handcut::Hand *Update(const handcut::Hand *hand, uint64_t frame, int64_t nowNs, const Params &k,
-                               const handcut::Gesture *pinch = nullptr) {
+    const handcut::Hand *Update(const handcut::Hand *hand, uint64_t frame, int64_t nowNs, const Params &k) {
         const bool newFrame = frame != frame_;
         frame_ = frame;
         if (!hand) {
@@ -95,34 +93,22 @@ public:
         }
         if (!have_) {   // first seen, or back after the hold: no pose to blend from
             if (!hand->nativePose && !Confirmed(*hand, newFrame, nowNs, k)) return nullptr;
-            Accept(*hand, nowNs, true, k, pinch);
+            Accept(*hand, nowNs, true, k);
         } else if (newFrame) {
             const bool back = lostNs_ != 0;
             const bool brief_loss = hand->nativePose && hand->id == last_.id && nowNs - acceptNs_ < 140'000'000;
             const int64_t gap = hand->umePose && last_.umePose ? hand->captureNs - last_.captureNs : nowNs - acceptNs_;
             if ((!back || brief_loss) && Plausible(last_, *hand, std::max<int64_t>(0, gap) / 1e9, k)) {
-                Accept(*hand, nowNs, false, k, pinch);
+                Accept(*hand, nowNs, false, k);
             } else {
                 if (!back && !pending_) ++jumps;
                 if (!Confirmed(*hand, true, nowNs, k)) return &shown_;   // held still meanwhile
-                Accept(*hand, nowNs, PalmDistance(shown_, *hand) > k.snapM, k, pinch);
+                Accept(*hand, nowNs, PalmDistance(shown_, *hand) > k.snapM, k);
             }
         } else if (pending_) {
             return &shown_;
         }
-        if (last_.umePose) {
-            shown_ = ume_.At(nowNs + k.renderLeadNs);
-            if (pinch) handskin::ShowPinch(shown_, *pinch);
-            return &shown_;
-        }
-        if (!pinchApplied_ && MatchesPinch(pinch)) {
-            from_ = At(nowNs);
-            handskin::ShowPinch(target_, *pinch);
-            pinchApplied_ = true;
-            blendNs_ = nowNs;
-            blendMs_ = k.blendMinMs;
-        }
-        shown_ = At(nowNs);
+        shown_ = last_.umePose ? ume_.At(nowNs + k.renderLeadNs) : At(nowNs);
         return &shown_;
     }
     // Drop the hand now (Room View, a controller in it, no head pose).
@@ -155,11 +141,7 @@ private:
         const double t = blendMs_ > 0 ? (nowNs - blendNs_) / 1e6 / blendMs_ : 1;
         return t >= 1 ? target_ : Lerp(from_, target_, t);
     }
-    bool MatchesPinch(const handcut::Gesture *pinch) const {
-        return pinch && target_.nativePose && pinch->tracked && pinch->down && !pinch->lost &&
-               target_.id == pinch->handId && target_.captureNs == pinch->captureNs;
-    }
-    void Accept(const handcut::Hand &h, int64_t nowNs, bool snap, const Params &k, const handcut::Gesture *pinch) {
+    void Accept(const handcut::Hand &h, int64_t nowNs, bool snap, const Params &k) {
         if (h.umePose) {
             ume_.Push(h, nowNs, k.smoothness, snap);
             last_ = h;
@@ -174,8 +156,6 @@ private:
         if (!snap) from_ = frozen() ? shown_ : At(nowNs);
         if (snap || !h.nativePose) stabilizer_.Reset();
         target_ = h.nativePose ? stabilizer_.Apply(h, k.smoothness) : h;
-        pinchApplied_ = MatchesPinch(pinch);
-        if (pinchApplied_) handskin::ShowPinch(target_, *pinch);
         blendMs_ = snap ? 0 : std::clamp((nowNs - acceptNs_) / 1e6 * k.blendFactor, k.blendMinMs, k.blendMaxMs);
         if (h.nativePose) blendMs_ = std::min(blendMs_, k.blendMinMs + 10);
         blendNs_ = acceptNs_ = nowNs;
@@ -186,7 +166,7 @@ private:
     handcut::Hand shown_{}, from_{}, target_{}, last_{}, candidate_{};
     HandStabilizer stabilizer_;
     UmePlayback ume_;
-    bool have_ = false, pinchApplied_ = false;
+    bool have_ = false;
     uint64_t frame_ = ~uint64_t(0);
     int pending_ = 0;
     int64_t lostNs_ = 0, acceptNs_ = 0, blendNs_ = 0, candidateNs_ = 0, pendingNs_ = 0;
