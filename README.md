@@ -28,7 +28,7 @@ Hand input is for SteamVR menus and panels.
 Open Konsole in the logged-in SteamOS session and run the installer as `steamos`. No administrator password is needed.
 
 ```bash
-git clone https://github.com/AlistairBishop06/frametop-hands-only.git
+git clone --branch v1.2.0 --depth 1 https://github.com/AlistairBishop06/frametop-hands-only.git
 cd frametop-hands-only
 ./install.sh
 ```
