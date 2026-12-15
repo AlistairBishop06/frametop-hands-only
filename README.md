@@ -25,15 +25,13 @@ Hand input is for SteamVR menus and panels.
 
 ## Install
 
-Open Konsole in the logged-in SteamOS session and run the installer as `steamos`. No administrator password is needed.
+Open Konsole in the logged-in SteamOS session and run the installer as `steamos`.
 
 ```bash
 git clone --branch v1.2.0 --depth 1 https://github.com/AlistairBishop06/frametop-hands-only.git
 cd frametop-hands-only
 ./install.sh
 ```
-
-Restart SteamVR when ready to load the camera hook and input driver. If you're upgrading from a release that asks for a password, run the new release's installer once to switch to password-free updates.
 
 Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases. The dashboard shows a notice when a newer build is available.
 
