@@ -4,11 +4,9 @@ FrameHands is a standalone fork of [Frametop](https://github.com/DeeJanuz/framet
 
 ## Videos
 
-https://github.com/user-attachments/assets/c54dd16b-259a-4c39-ab1a-a1fc931f3f94
-
-https://github.com/user-attachments/assets/5018c196-aec9-4d24-bae9-d963316f9b3a
-
 https://github.com/user-attachments/assets/d31556e3-e168-478f-afe6-6e1b06d02231
+
+https://github.com/user-attachments/assets/16417a40-1960-4fb9-8dd4-6f234cd88a0f
 
 
 ## What it does
