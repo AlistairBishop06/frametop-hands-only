@@ -365,6 +365,16 @@ def gestures():
     return 0
 
 
+def camera_hook_loaded():
+    try:
+        with (Path(f"/run/user/{os.getuid()}") / "framehands-camera.loaded").open() as marker:
+            pid = int(marker.readline(24))
+        proc = Path("/proc") / str(pid)
+        return proc.stat().st_uid == os.getuid() and (proc / "comm").read_text().strip() == "XRService"
+    except (OSError, ValueError):
+        return False
+
+
 def doctor():
     issues = []
     if platform.machine() != "aarch64":
@@ -374,7 +384,8 @@ def doctor():
         issues.append("SteamOS was not detected")
     if not Path("/opt/steamvr/bin/linuxarm64/libopenvr_api.so").exists():
         issues.append("SteamVR ARM64 OpenVR library is missing")
-    for name, path in (("camera broker", ROOT / "hands/build/fh-camd"),
+    for name, path in (("camera receiver", ROOT / "hands/build/fh-camera-receiver"),
+                       ("SteamVR camera hook", ROOT / "hands/build/libframehands-camera.so"),
                        ("tracker", ROOT / "hands/build/fh-hands"),
                        ("renderer", ROOT / "renderer/build/framehands-view"),
                        ("dashboard input", ROOT / "pointer/build/fh-input"),
@@ -383,12 +394,15 @@ def doctor():
             issues.append(f"{name} binary missing: {path}")
     if not (ROOT / "dashboard/build/framehands-dashboard").is_file():
         issues.append("dashboard controller binary missing")
-    if shutil.which("getcap") and (ROOT / "hands/build/fh-camd").exists():
-        cap = subprocess.run(("getcap", str(ROOT / "hands/build/fh-camd")), capture_output=True, text=True).stdout
-        for needed in ("cap_sys_ptrace", "cap_perfmon", "cap_dac_read_search"):
-            if needed not in cap:
-                issues.append(f"camera broker lacks {needed}")
-    runtime_libraries = [ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"]
+    hook = Path.home() / ".config/systemd/user/steamvr.service.d/zz-framehands-camera.conf"
+    if not hook.is_file():
+        issues.append("SteamVR user drop-in missing. Rerun the FrameHands installer.")
+    elif active("steamvr.service") and not camera_hook_loaded():
+        issues.append("The camera hook has not loaded in XRService. Restart SteamVR when ready.")
+    elif active(UNITS[0]) and camera_activity() is None:
+        issues.append("The camera receiver is waiting for frames. Inspect framehands logs if this persists.")
+    runtime_libraries = [ROOT / "hands/build/libframehands-camera.so", ROOT / "hands/build/fh-camera-receiver",
+                         ROOT / "hands/build/fh-hands", ROOT / "renderer/build/framehands-view"]
     backend = config().get("HANDS_BACKEND", "umetrack")
     if backend in ("auto", "quest3", "umetrack", "mediapipe"):
         ume = ROOT / "hands/build/ume"
@@ -571,12 +585,18 @@ def main(argv=None):
     cmd = args.command
     try:
         if cmd == "run-camd":
-            debug = config().get("DEBUG", "0") == "1"
-            if debug:
-                os.environ["FH_CAMD_DEBUG"] = "1"
-            binary = str(ROOT / "hands/build/fh-camd")
-            os.execv(binary, (binary, "--status", "10" if debug else "60", "--color-fps", "60"))
+            binary = str(ROOT / "hands/build/fh-camera-receiver")
+            os.execv(binary, (binary, "--status", "10" if config().get("DEBUG", "0") == "1" else "60"))
         elif cmd == "run-tracker":
+            for _ in range(48):
+                if camera_activity() is not None:
+                    break
+                time.sleep(0.25)
+            else:
+                if not camera_hook_loaded():
+                    print("framehands: restart SteamVR when ready to load the camera hook", file=sys.stderr)
+                    return 78
+                raise RuntimeError("camera hook loaded, waiting for XRService frames")
             os.execv(str(ROOT / "hands/build/fh-hands"), (str(ROOT / "hands/build/fh-hands"), *tracker_args()))
         elif cmd == "run-view":
             binary = str(ROOT / "renderer/build/framehands-view")
@@ -732,7 +752,10 @@ def main(argv=None):
         elif cmd == "stop":
             ctl("stop", *reversed(UNITS), check=True)
         elif cmd == "status":
-            print("SteamVR:", "running" if active("steamvr.service") else "stopped")
+            steamvr = active("steamvr.service")
+            print("SteamVR:", "running" if steamvr else "stopped")
+            if steamvr:
+                print("Camera hook:", "loaded" if camera_hook_loaded() else "waiting for SteamVR restart")
             for unit in (*UNITS, DASHBOARD_UNIT, WATCHDOG_UNIT, GAME_MONITOR_UNIT):
                 print(f"{unit}: {'running' if active(unit) else 'stopped'}, {'enabled' if enabled(unit) else 'disabled'}")
             print("Paused for game:", "yes" if GAME_PAUSE.exists() else "no")

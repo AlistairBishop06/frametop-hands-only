@@ -1,5 +1,5 @@
 # Hand tracking, built natively for aarch64 into build/:
-#   make          fh-camd (the camera broker) and fh-hands (the tracker)
+#   make          user-level camera hook, camera receiver, and fh-hands tracker
 #   make check    builds and runs the C++ unit tests (tests/sides_test.cpp, tests/skeleton_test.cpp,
 #                 tests/pinch_test.cpp, tests/flagbuf_test.cpp)
 # The first build fetches the ncnn release used by UmeFrame and builds it
@@ -23,20 +23,18 @@ LDLIBS    = $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a -fopenmp -lpthread
 # Runs directly on SteamOS, without the build host's C++/jsoncpp libraries.
 LDFLAGS  ?= -static
 
-CAMD  = camd/camd.c camd/tp.c camd/xrcams.c
 TRACK = track/calib.cpp track/nets.cpp track/tracker.cpp track/io.cpp track/record.cpp track/pinch.cpp track/sides.cpp track/skeleton.cpp track/flagbuf.cpp
 TRACK_OBJ = $(TRACK:track/%.cpp=build/obj/%.o)
 HDR   = $(wildcard track/*.h) camd/fhring.h include/fh_hands.h include/fh_gestures.h ../config/ft_conf.h ../config/hand_calibration.h ../config/tracking_rate.h
 TRACK_LIBS = $(NCNN)/lib/libncnn.a $(JSONCPP)/lib/libjsoncpp.a
 
-all: build/fh-camd build/fh-hands
+all: camera build/fh-hands
 
 ume: $(NCNN)/lib/libncnn.a
 	NCNN_ROOT="$(abspath $(NCNN))" bash ume/build.sh
 
-build/fh-camd: $(CAMD) camd/tp.h camd/xrcams.h camd/fhring.h ../config/ft_conf.h
-	@mkdir -p build
-	$(CC) $(CFLAGS) -static -o $@ $(CAMD) -lm
+camera:
+	CXX="$(CXX)" bash camd/build.sh $(if $(filter check,$(MAKECMDGOALS)),--check)
 
 build/obj/%.o: track/%.cpp $(HDR) $(TRACK_LIBS)
 	@mkdir -p build/obj
@@ -82,7 +80,7 @@ build/ume-fingers-test: tests/ume_fingers_test.cpp track/ume_fingers.h track/mer
 	@mkdir -p build
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
-check: build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test build/ume-fingers-test
+check: camera build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test build/ume-fingers-test
 	build/sides-test
 	build/skeleton-test
 	build/pinch-test
@@ -121,7 +119,8 @@ build/jsoncpp/install/lib/libjsoncpp.a:
 
 clean:
 	rm -f build/fh-camd build/fh-hands build/sides-test build/skeleton-test build/pinch-test build/flagbuf-test build/shm-test build/xrcams-test build/frame-pair-test build/mercury-stability-test
+	rm -f build/fh-camera-receiver build/libframehands-camera.so build/FrameHands-camera-UmeFrame-LICENSE
 	rm -f build/ume-fingers-test
 	rm -f $(TRACK_OBJ)
 
-.PHONY: all check clean ume
+.PHONY: all camera check clean ume

@@ -1,5 +1,5 @@
 /*
- * fhring - the shared-memory frame ring fh-camd writes and trackers read.
+ * fhring - the shared-memory frame ring the camera receiver writes and trackers read.
  *
  * One file, /run/user/UID/framehands/cam-ring (FH_RING_NAME in the user's runtime
  * folder; the folder is private to the user), holds a header, then for each camera
@@ -33,9 +33,9 @@ enum {
 
 enum {
     FH_CAM_DARK = 1u << 0,          /* the near-black exposures between this node's */
-                                    /* normal frames (fh-camd --with-dark)          */
+                                    /* normal frames (receiver --with-dark)         */
     FH_CAM_COLOR = 1u << 1,         /* an Arcturus color camera's luma, downscaled  */
-                                    /* (fh-camd --with-color). Not synced with the  */
+                                    /* (receiver --with-color). Not synced with the  */
                                     /* mono cameras, and capture_ns is on its own   */
                                     /* clock: line it up with them by dqbuf_ns      */
 };
@@ -65,7 +65,7 @@ typedef struct {
 typedef struct {
     volatile uint64_t seq;          /* 2n+1 while frame n is written, 2n+2 when done */
     uint64_t          frame;        /* n                                            */
-    uint64_t          capture_ns;   /* V4L2 timestamp (camera clock)                */
+    uint64_t          capture_ns;   /* capture timestamp on the camera clock        */
     uint64_t          dqbuf_ns;     /* CLOCK_MONOTONIC when XRService dequeued it   */
     uint64_t          publish_ns;   /* CLOCK_MONOTONIC when the copy finished       */
     uint32_t          v4l2_seq;     /* V4L2 sequence number                         */

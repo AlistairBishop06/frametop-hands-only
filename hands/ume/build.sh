@@ -4,7 +4,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 ncnn=${NCNN_ROOT:?Run make -C hands ume}
 work=$here/../build/ume-deps
 out=$here/../build/ume
-rev=e5ca07ae9df91d70e44e90c5563a96115c7f9c89
+source "$here/source.sh"
 ort_version=1.23.1
 ort_sha=e04551ecddfd42e1922c8cb916f5faf2c229ae5edfe2fe883cc1193c52e16a28
 case $(uname -m) in
@@ -13,16 +13,9 @@ case $(uname -m) in
     *) echo 'Unsupported architecture for the UmeFrame engine' >&2; exit 1 ;;
 esac
 mkdir -p "$work" "$out/models" "$out/licenses"
-src=$work/umeframe-$rev
-if [[ ! -f $src/.ready ]] || ! git -C "$src" cat-file -e "$rev^{commit}" 2>/dev/null; then
-    mkdir -p "$src"
-    git -C "$src" init -q
-    git -C "$src" fetch -q --depth 1 https://github.com/Minty245/UmeFrame.git "$rev"
-    [[ $(git -C "$src" rev-parse FETCH_HEAD) == "$rev" ]]
-    # Export from the commit so builds can use a source tree without touching its installer.
-    git -C "$src" archive "$rev" | tar -x -C "$src"
-    touch "$src/.ready"
-fi
+ume_source "$work"
+src=$ume_src
+rev=$ume_rev
 
 # Apply to pristine files even when the dependency cache contains an earlier patch.
 patched=$(mktemp -d "$work/patched.XXXXXX")

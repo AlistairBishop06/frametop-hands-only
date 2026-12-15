@@ -260,8 +260,7 @@ void PaintHandModels(bool busy, bool failed) {
     }
 }
 std::filesystem::path UpdateStatusFile() {
-    const char *home = std::getenv("HOME");
-    return std::filesystem::path(home ? home : "/nonexistent") / ".cache/framehands/update-status";
+    return hand_calibration::Runtime() / "update-status";
 }
 void ReadUpdateStatus() {
     std::ifstream in(UpdateStatusFile());
@@ -803,6 +802,8 @@ void PaintDashboard(bool enabled, bool visuals, InteractionMode mode, bool gameP
     Rect(88, 1396, 1192, 1397, {52,65,71});
     const std::string title = failed ? "Update failed" : available ? "Update available" :
         updateStatus == "CHECKING" ? "Checking for updates" :
+        updateStatus == "DOWNLOADING" ? "Downloading update" :
+        updateStatus == "INSTALLING" ? "Installing update" :
         updateStatus.rfind("ERROR", 0) == 0 ? "Update check failed" :
         updateStatus == "RESTART HEADSET" ? "Restart headset" : "No update available";
     TextAt(88, 1423, title, 28, ink);
@@ -1125,8 +1126,6 @@ int main(int argc, char **argv) {
         thumbnail[i+3] = 255;
     }
     vr::VROverlay()->SetOverlayRaw(thumb, thumbnail.data(), 64, 64, 4);
-    std::signal(SIGPIPE, SIG_IGN); // a failed updater must not terminate the panel
-
     bool enabled = Enabled(), visuals = VisualsEnabled();
     InteractionMode mode = ReadInteractionMode();
     gazeSource = ReadGazeSource();
@@ -1138,11 +1137,10 @@ int main(int argc, char **argv) {
     LoadHandModels();
     handModel = HandModel();
     updateChannel = UpdateChannel();
-    bool sliding = false, updateChild = false, modelChild = false, awaitingPassword = false;
+    bool sliding = false, updateChild = false, modelChild = false;
     bool replayAfterCancel = false;
     std::error_code markerError;
     if (!std::filesystem::exists(TutorialMarker(), markerError)) tutorial = TutorialStep::Welcome;
-    std::string updateVersion;
     pid_t child = -1;
     pid_t updateCheck = -1;
     int checkOutput = -1;
@@ -1150,6 +1148,8 @@ int main(int argc, char **argv) {
     auto next = std::chrono::steady_clock::now();
     auto nextSliderDraw = next;
     auto nextUpdateCheck = next;
+    ReadUpdateStatus();
+    bool waitingForUpdate = updateStatus == "DOWNLOADING" || updateStatus == "INSTALLING";
     auto refreshUpdateChannel = [&](const std::string &channel) {
         if (channel == updateChannel) return;
         updateChannel = channel;
@@ -1200,71 +1200,18 @@ int main(int argc, char **argv) {
         return false;
     };
     auto keyboardEvent = [&](uint32_t type) {
-        if (!advanced.editing.empty()) {
-            if (type == vr::VREvent_KeyboardDone) {
-                char value[513]{};
-                const auto length = vr::VROverlay()->GetKeyboardText(value, sizeof value);
-                value[sizeof value - 1] = 0;
-                if (length <= sizeof value && !std::strpbrk(value, "\r\n\t"))
-                    advanced.QueuePreview(advanced.editing, value);
-                else
-                    advanced.error = "Enter a single line of up to 512 characters.";
-            }
-            advanced.editing.clear();
-            redraw();
-            return;
+        if (advanced.editing.empty()) return;
+        if (type == vr::VREvent_KeyboardDone) {
+            char value[513]{};
+            const auto length = vr::VROverlay()->GetKeyboardText(value, sizeof value);
+            value[sizeof value - 1] = 0;
+            if (length <= sizeof value && !std::strpbrk(value, "\r\n\t"))
+                advanced.QueuePreview(advanced.editing, value);
+            else
+                advanced.error = "Enter a single line of up to 512 characters.";
         }
-        if (!awaitingPassword) return;
-        if (type == vr::VREvent_KeyboardClosed || type == vr::VREvent_KeyboardClosed_Global) {
-            awaitingPassword = false;
-            updateStatus = "UPDATE CANCELLED";
-        } else if (type == vr::VREvent_KeyboardDone) {
-            awaitingPassword = false;
-            char password[128]{};
-            const uint32_t length = vr::VROverlay()->GetKeyboardText(password, sizeof password);
-            password[sizeof password - 1] = 0;
-            if (!length || length > sizeof password || !password[0] ||
-                std::strchr(password, '\n') || std::strchr(password, '\r')) {
-                updateStatus = "PASSWORD REQUIRED";
-            } else {
-                int auth[2];
-                if (pipe(auth) != 0) {
-                    updateStatus = "UPDATE ERROR";
-                } else {
-                    child = fork();
-                    if (child == 0) {
-                        close(auth[1]);
-                        if (auth[0] != 3 && dup2(auth[0], 3) < 0) _exit(127);
-                        if (auth[0] != 3) close(auth[0]);
-                        setenv("FRAMEHANDS_SUDO_FD", "3", 1);
-                        const std::string updater = Updater().string();
-                        execlp("python3", "python3", updater.c_str(), "install", updateVersion.c_str(), (char *)nullptr);
-                        _exit(127);
-                    }
-                    close(auth[0]);
-                    if (child > 0) {
-                        const size_t count = std::strlen(password);
-                        // Two setcap calls may need authentication: the new
-                        // broker and removal of capabilities on the old one.
-                        for (int i = 0; i < 2; ++i) {
-                            if (write(auth[1], password, count) != ssize_t(count) ||
-                                write(auth[1], "\n", 1) != 1) break;
-                        }
-                        updateChild = busy = true;
-                        failed = false;
-                        updateStatus = "DOWNLOADING";
-                    } else {
-                        updateStatus = "UPDATE ERROR";
-                        failed = true;
-                    }
-                    close(auth[1]);
-                }
-            }
-            volatile char *wipe = password;
-            for (size_t i = 0; i < sizeof password; ++i) wipe[i] = 0;
-        } else return;
-        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
+        advanced.editing.clear();
+        redraw();
     };
     while (running) {
         vr::VREvent_t event{};
@@ -1451,7 +1398,7 @@ int main(int argc, char **argv) {
                     vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
                     continue;
                 }
-                if (kAdvanced.Contains(x, y) && advanced.StartingAllowed() && !awaitingPassword) {
+                if (kAdvanced.Contains(x, y) && advanced.StartingAllowed()) {
                     gazeDropdown = false;
                     advanced.Open(AppRoot(), Cli().string());
                     redraw();
@@ -1501,7 +1448,6 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (kStable.Contains(x, y) || kDev.Contains(x, y)) {
-                    if (awaitingPassword) continue;
                     const std::string target = kDev.Contains(x, y) ? "dev" : "stable";
                     if (target != updateChannel) {
                         child = fork();
@@ -1517,29 +1463,21 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (kUpdate.Contains(x, y)) {
-                    if (awaitingPassword) continue;
                     checkChannel.clear();
                     automaticUpdateStatus = false;
                     nextUpdateCheck = std::chrono::steady_clock::now() + kUpdateCheckInterval;
                     const bool install = updateStatus.rfind("AVAILABLE ", 0) == 0;
                     const std::string version = install ? updateStatus.substr(10) : "";
-                    if (install) {
-                        updateVersion = version;
-                        const auto shown = vr::VROverlay()->ShowKeyboardForOverlay(
-                            mainOverlay, vr::k_EGamepadTextInputModePassword,
-                            vr::k_EGamepadTextInputLineModeSingleLine, vr::KeyboardFlag_Modal,
-                            "STEAMOS PASSWORD FOR FRAMEHANDS UPDATE", 127, "", 0);
-                        awaitingPassword = shown == vr::VROverlayError_None;
-                        updateStatus = awaitingPassword ? "ENTER STEAMOS PASSWORD" : "KEYBOARD UNAVAILABLE";
-                        Paint(enabled, visuals, mode, gamePause, smoothness, busy, failed);
-                        vr::VROverlay()->SetOverlayRaw(mainOverlay, pixels.data(), W, H, 4);
-                        continue;
-                    }
-                    updateStatus = "CHECKING";
+                    updateStatus = install ? "DOWNLOADING" : "CHECKING";
                     child = fork();
                     if (child == 0) {
                         const std::string updater = Updater().string();
-                        execlp("python3", "python3", updater.c_str(), "check", (char *)nullptr);
+                        // The installer replaces and stops the dashboard. Its own unit survives that stop.
+                        if (install)
+                            execlp("systemd-run", "systemd-run", "--user", "--quiet", "--wait", "--collect",
+                                   "--unit=framehands-update.service", "python3", updater.c_str(), "install",
+                                   version.c_str(), (char *)nullptr);
+                        else execlp("python3", "python3", updater.c_str(), "check", (char *)nullptr);
                         _exit(127);
                     }
                     updateChild = child > 0;
@@ -1723,7 +1661,13 @@ int main(int argc, char **argv) {
                 updateCheck = -1;
             }
         }
-        if (wasActive && updateCheck < 0 && !busy && !awaitingPassword && updateStatus != "RESTART HEADSET" &&
+        if (wasActive && waitingForUpdate) {
+            const auto previous = updateStatus;
+            ReadUpdateStatus();
+            waitingForUpdate = updateStatus == "DOWNLOADING" || updateStatus == "INSTALLING";
+            if (previous != updateStatus) redraw();
+        }
+        if (wasActive && updateCheck < 0 && !busy && !waitingForUpdate && updateStatus != "RESTART HEADSET" &&
             std::chrono::steady_clock::now() >= nextUpdateCheck) {
             checkChannel = updateChannel;
             updateCheck = CheckForNewRelease(checkChannel, checkOutput);

@@ -22,7 +22,8 @@ if [[ -n ${FRAMEHANDS_PREBUILT:-} ]]; then
     exit 0
 fi
 mkdir -p "$tmp/hands/build" "$tmp/hands/camd" "$tmp/hands/models" "$tmp/renderer/build" "$tmp/renderer/assets" "$tmp/pointer/build" "$tmp/pointer/driver/fh_pointer/bin/linuxarm64" "$tmp/config" "$tmp/services" "$tmp/licenses" "$tmp/dashboard/build" "$tmp/dashboard/assets" "$tmp/scripts"
-cp "$root/hands/build/fh-camd" "$root/hands/build/fh-hands" "$tmp/hands/build/"
+cp "$root/hands/build/fh-camera-receiver" "$root/hands/build/libframehands-camera.so" \
+    "$root/hands/build/FrameHands-camera-UmeFrame-LICENSE" "$root/hands/build/fh-hands" "$tmp/hands/build/"
 cp -a "$root/hands/build/mercury" "$tmp/hands/build/"
 cp -a "$root/hands/build/ume" "$tmp/hands/build/"
 (cd "$tmp/hands/build/ume/models/umetrack" && sha256sum --check --strict SHA256SUMS)
@@ -48,13 +49,14 @@ cp "$root/config/advanced-options.tsv" "$tmp/config/"
 cp "$root/config/hand-models.tsv" "$tmp/config/"
 cp "$root/services/"*.service "$tmp/services/"
 cp "$root/framehands" "$root/install.sh" "$root/uninstall.sh" "$root/README.md" "$root/LICENSE" "$tmp/"
-cp "$root/scripts/framehands-updater.py" "$tmp/scripts/"
+cp "$root/scripts/framehands-updater.py" "$root/scripts/camera-hook.py" "$tmp/scripts/"
 printf '%s\n' "${GITHUB_REF_NAME:-v0.0.0}" > "$tmp/.framehands-release-tag"
 git -C "$root" rev-parse HEAD > "$tmp/.framehands-source-commit"
 tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
     -C "$tmp" -czf "$out/framehands-aarch64.tar.gz" .
 tar -tzf "$out/framehands-aarch64.tar.gz" > "$tmp/manifest"
-for required in install.sh framehands .framehands-source-commit .framehands-release-tag scripts/framehands-updater.py hands/build/fh-camd hands/build/fh-hands \
+for required in install.sh framehands .framehands-source-commit .framehands-release-tag scripts/framehands-updater.py scripts/camera-hook.py \
+    hands/build/fh-camera-receiver hands/build/libframehands-camera.so hands/build/FrameHands-camera-UmeFrame-LICENSE hands/build/fh-hands \
     hands/models/student/hand.ncnn.bin hands/models/ncnn/hand.ncnn.bin hands/mercury/fetch-models.py \
     hands/build/mercury/libfh_mercury.so hands/build/mercury/licenses/Monado/BSL-1.0.txt \
     hands/build/ume/libfh_ume.so hands/build/ume/libfh_ume_onnxruntime.so hands/build/ume/libonnxruntime_providers_shared.so \

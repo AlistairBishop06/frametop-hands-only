@@ -75,11 +75,13 @@ jobs:
       - name: Check binary architecture and external libraries
         if: steps.prebuilt.outputs.reused != 'true'
         run: |
-          file hands/build/fh-camd hands/build/fh-hands renderer/build/framehands-view dashboard/build/framehands-dashboard pointer/build/fh-input pointer/build/driver_fh_pointer.so
-          for bin in hands/build/fh-camd hands/build/fh-hands hands/build/mercury/libfh_mercury.so hands/build/ume/libfh_ume.so hands/build/ume/libfh_ume_onnxruntime.so renderer/build/framehands-view dashboard/build/framehands-dashboard pointer/build/fh-input pointer/build/driver_fh_pointer.so; do
+          file hands/build/fh-camera-receiver hands/build/libframehands-camera.so hands/build/fh-hands renderer/build/framehands-view dashboard/build/framehands-dashboard pointer/build/fh-input pointer/build/driver_fh_pointer.so
+          for bin in hands/build/fh-camera-receiver hands/build/libframehands-camera.so hands/build/fh-hands hands/build/mercury/libfh_mercury.so hands/build/ume/libfh_ume.so hands/build/ume/libfh_ume_onnxruntime.so renderer/build/framehands-view dashboard/build/framehands-dashboard pointer/build/fh-input pointer/build/driver_fh_pointer.so; do
             readelf -h "$bin" | grep -q AArch64
           done
           ! ldd renderer/build/framehands-view | grep -q 'not found'
+          ! ldd hands/build/libframehands-camera.so | grep -q 'not found'
+          ! ldd hands/build/fh-camera-receiver | grep -q 'not found'
           ! ldd hands/build/fh-hands | grep -q 'not found'
           ! ldd hands/build/ume/libfh_ume.so | grep -q 'not found'
           python3 - <<'PY'
