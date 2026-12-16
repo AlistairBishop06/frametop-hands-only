@@ -25,10 +25,10 @@ Hand input is for SteamVR menus and panels.
 
 ## Install
 
-Open Konsole in the logged-in SteamOS session and run the installer as `steamos`.
+Open Konsole as `steamos` to install the latest stable release.
 
 ```bash
-git clone --branch v1.2.0 --depth 1 https://github.com/AlistairBishop06/frametop-hands-only.git
+git clone --depth 1 https://github.com/AlistairBishop06/frametop-hands-only.git
 cd frametop-hands-only
 ./install.sh
 ```
@@ -39,10 +39,9 @@ The first-run tutorial covers tracking, calibration, interaction, hand visuals, 
 
 ## Uninstall
 
-From the source checkout on the Frame:
+Run the uninstaller from the FrameHands folder.
 
 ```bash
-cd ~/frametop-hands-only
 ./uninstall.sh
 ```
 

@@ -45,6 +45,43 @@ export XDG_RUNTIME_DIR=$runtime_dir
 export DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime_dir/bus
 systemctl --user show-environment >/dev/null 2>&1 ||
   fail 'cannot reach the steamos user service manager; run ./install.sh from a steamos session without sudo'
+
+# A checkout can be ahead of the published release. Let the bundle's installer
+# decide which files it needs and take the lock before it changes the install.
+if [[ ! -f $root/.framehands-release-tag ]] &&
+   [[ ! -x $root/hands/build/fh-camera-receiver || ! -f $root/hands/build/libframehands-camera.so || ! -x $root/hands/build/fh-hands || ! -x $root/renderer/build/framehands-view || ! -x $root/pointer/build/fh-input || ! -f $root/pointer/build/driver_fh_pointer.so || ! -x $root/dashboard/build/framehands-dashboard ]]; then
+  command -v git >/dev/null || fail 'prebuilt binaries are missing; install from a FrameHands release archive'
+  remote=$(git -C "$root" remote get-url origin 2>/dev/null || true)
+  case $remote in
+    https://github.com/*) repo=${remote#https://github.com/} ;;
+    git@github.com:*) repo=${remote#git@github.com:} ;;
+    *) fail 'cannot find the fork release; download its framehands-aarch64.tar.gz and run install.sh from it' ;;
+  esac
+  repo=${repo%.git}
+  [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 'unexpected GitHub remote'
+  url=https://github.com/$repo/releases/latest/download
+  echo "Downloading prebuilt FrameHands from $repo"
+  curl -fL --retry 3 -o "$tmp/framehands-aarch64.tar.gz" "$url/framehands-aarch64.tar.gz" ||
+    fail 'no prebuilt release is available for this fork'
+  curl -fL --retry 3 -o "$tmp/SHA256SUMS" "$url/SHA256SUMS" || fail 'release checksum is missing'
+  (cd "$tmp" && grep -E '^[0-9a-f]{64}  framehands-aarch64.tar.gz$' SHA256SUMS | sha256sum -c --status) ||
+    fail 'release checksum failed'
+  tar -tzf "$tmp/framehands-aarch64.tar.gz" > "$tmp/archive-paths"
+  if grep -Eq '(^/|(^|/)\.\.(/|$))' "$tmp/archive-paths"; then
+    fail 'release archive has unsafe paths'
+  fi
+  tar -tvzf "$tmp/framehands-aarch64.tar.gz" > "$tmp/archive-members"
+  if grep -q '^[^d-]' "$tmp/archive-members"; then
+    fail 'release archive contains unsupported file types'
+  fi
+  mkdir "$tmp/release"
+  tar -xzf "$tmp/framehands-aarch64.tar.gz" -C "$tmp/release"
+  [[ -f $tmp/release/install.sh && -s $tmp/release/.framehands-release-tag ]] ||
+    fail 'release installer or version file is missing'
+  (cd "$tmp/release" && bash ./install.sh)
+  exit
+fi
+
 exec {install_lock}>"$runtime_dir/framehands-install.lock"
 flock -n "$install_lock" || fail 'another FrameHands install or uninstall is in progress'
 [[ ! -L $app ]] || fail 'FrameHands app path is a symlink; refusing to replace it'
@@ -66,36 +103,6 @@ for unit in frametop-camd.service frametop-hands.service frametop-handview.servi
 done
 
 source_dir=$root
-downloaded_release=0
-if [[ ! -x $root/hands/build/fh-camera-receiver || ! -f $root/hands/build/libframehands-camera.so || ! -x $root/hands/build/fh-hands || ! -x $root/renderer/build/framehands-view || ! -x $root/pointer/build/fh-input || ! -f $root/pointer/build/driver_fh_pointer.so || ! -x $root/dashboard/build/framehands-dashboard ]]; then
-  downloaded_release=1
-  command -v git >/dev/null || fail 'prebuilt binaries are missing; install from a FrameHands release archive'
-  remote=$(git -C "$root" remote get-url origin 2>/dev/null || true)
-  case $remote in
-    https://github.com/*) repo=${remote#https://github.com/} ;;
-    git@github.com:*) repo=${remote#git@github.com:} ;;
-    *) fail 'cannot find the fork release; download its framehands-aarch64.tar.gz and run install.sh from it' ;;
-  esac
-  repo=${repo%.git}
-  [[ $repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || fail 'unexpected GitHub remote'
-  url=https://github.com/$repo/releases/latest/download
-  echo "Downloading prebuilt FrameHands from $repo"
-  curl -fL --retry 3 -o "$tmp/framehands-aarch64.tar.gz" "$url/framehands-aarch64.tar.gz" ||
-    fail 'no prebuilt release is available for this fork'
-  curl -fL --retry 3 -o "$tmp/SHA256SUMS" "$url/SHA256SUMS" || fail 'release checksum is missing'
-  (cd "$tmp" && grep -E '^[0-9a-f]{64}  framehands-aarch64.tar.gz$' SHA256SUMS | sha256sum -c --status) ||
-    fail 'release checksum failed'
-  if tar -tzf "$tmp/framehands-aarch64.tar.gz" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then
-    fail 'release archive has unsafe paths'
-  fi
-  if tar -tvzf "$tmp/framehands-aarch64.tar.gz" | grep -Eq '^[lh]'; then
-    fail 'release archive contains links'
-  fi
-  mkdir "$tmp/release"
-  tar -xzf "$tmp/framehands-aarch64.tar.gz" -C "$tmp/release"
-  source_dir=$tmp/release
-fi
-
 for bin in hands/build/fh-camera-receiver hands/build/fh-hands renderer/build/framehands-view pointer/build/fh-input; do
   [[ -x $source_dir/$bin ]] || fail "$bin is missing from the release"
 done
@@ -108,15 +115,8 @@ done
   fail 'the pinned fine-tuned models are missing from the release'
 [[ -f $source_dir/hands/models/ncnn/hand.ncnn.bin ]] || fail 'the stock fallback model is missing'
 for unit in "${managed_units[@]}"; do
-  [[ -f $source_dir/services/$unit ]] ||
-    fail "the published release is older than this installer (missing $unit); publish a release built from this commit before retrying"
+  [[ -f $source_dir/services/$unit ]] || fail "$unit is missing from the release"
 done
-if (( downloaded_release )) && [[ -f $source_dir/.framehands-source-commit ]]; then
-  expected=$(git -C "$root" rev-parse HEAD 2>/dev/null || true)
-  actual=$(<"$source_dir/.framehands-source-commit")
-  [[ -z $expected || $actual == "$expected" ]] ||
-    fail "the published release was built from $actual, but this checkout is $expected; publish this commit before retrying"
-fi
 
 stage=$HOME/.local/share/framehands/app.new.$$
 mkdir -p "$HOME/.local/share/framehands"

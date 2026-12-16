@@ -58,7 +58,7 @@ tar -tzf "$out/framehands-aarch64.tar.gz" > "$tmp/manifest"
 for required in install.sh framehands .framehands-source-commit .framehands-release-tag scripts/framehands-updater.py scripts/camera-hook.py \
     hands/build/fh-camera-receiver hands/build/libframehands-camera.so hands/build/FrameHands-camera-UmeFrame-LICENSE hands/build/fh-hands \
     hands/models/student/hand.ncnn.bin hands/models/ncnn/hand.ncnn.bin hands/mercury/fetch-models.py \
-    hands/build/mercury/libfh_mercury.so hands/build/mercury/licenses/Monado/BSL-1.0.txt \
+    hands/build/mercury/libfh_mercury.so hands/build/mercury/licenses/Monado/BSL-1.0.txt hands/build/mercury/licenses/OpenCV/LICENSE \
     hands/build/ume/libfh_ume.so hands/build/ume/libfh_ume_onnxruntime.so hands/build/ume/libonnxruntime_providers_shared.so \
     hands/build/ume/licenses/UmeFrame-LICENSE hands/build/ume/licenses/UmeTrack-LICENSE hands/build/ume/licenses/ONNXRuntime-LICENSE hands/build/ume/licenses/ONNXRuntime-ThirdPartyNotices.txt \
     hands/build/ume/licenses/ncnn-LICENSE \

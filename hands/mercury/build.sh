@@ -48,9 +48,16 @@ unzip -oq "$work/onnxruntime.zip" 'build/native/include/*' "runtimes/linux-$ort_
     LICENSE ThirdPartyNotices.txt -d "$ort"
 
 cv="$work/opencv"
-if [[ ${FRAMEHANDS_CACHED_OPENCV:-0} != 1 || ! -f "$cv/lib/cmake/opencv4/OpenCVConfig.cmake" ]]; then
+cv_licenses="$cv/share/licenses/opencv4"
+reuse_opencv=0
+if [[ ${FRAMEHANDS_CACHED_OPENCV:-0} == 1 && -f "$cv/lib/cmake/opencv4/OpenCVConfig.cmake" ]]; then
+    reuse_opencv=1
+fi
+if (( ! reuse_opencv )) || [[ ! -s "$cv_licenses/LICENSE" ]]; then
     fetch opencv.tar.gz https://codeload.github.com/opencv/opencv/tar.gz/refs/tags/4.10.0 \
         b2171af5be6b26f7a06b1229948bbb2bdaa74fcf5cd097e0af6378fce50a6eb9
+fi
+if (( ! reuse_opencv )); then
     [[ -d "$work/opencv-4.10.0" ]] || tar -xf "$work/opencv.tar.gz" -C "$work"
     cmake -S "$work/opencv-4.10.0" -B "$work/opencv-build" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$cv" -DCMAKE_INSTALL_LIBDIR=lib \
@@ -62,6 +69,12 @@ if [[ ${FRAMEHANDS_CACHED_OPENCV:-0} != 1 || ! -f "$cv/lib/cmake/opencv4/OpenCVC
         -DWITH_JPEG=OFF -DWITH_PNG=OFF -DWITH_TIFF=OFF -DWITH_WEBP=OFF -DWITH_OPENEXR=OFF \
         -DWITH_OPENJPEG=OFF -DWITH_JASPER=OFF -DWITH_GDAL=OFF -DWITH_AVIF=OFF
     cmake --build "$work/opencv-build" --target install --parallel "${CMAKE_BUILD_PARALLEL_LEVEL:-4}"
+fi
+# OpenCV's Unix install includes dependency notices but omits its own license.
+if [[ ! -s "$cv_licenses/LICENSE" ]]; then
+    mkdir -p "$cv_licenses"
+    tar -xOf "$work/opencv.tar.gz" opencv-4.10.0/LICENSE > "$cv_licenses/LICENSE.new"
+    mv "$cv_licenses/LICENSE.new" "$cv_licenses/LICENSE"
 fi
 
 cmake -S "$here" -B "$work/engine" -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -78,7 +91,7 @@ cp "$onnx" "$out/$soname"
 cp "$ort/runtimes/linux-$ort_arch/native/libonnxruntime_providers_shared.so" "$out/"
 mkdir -p "$out/licenses/Monado" "$out/licenses/OpenCV"
 cp "$work/monado-v25.0.0/LICENSE" "$work/monado-v25.0.0/LICENSES/"* "$out/licenses/Monado/"
-cp "$work/opencv-4.10.0/LICENSE" "$cv/share/licenses/opencv4/"* "$out/licenses/OpenCV/"
+cp "$cv_licenses/"* "$out/licenses/OpenCV/"
 cp /usr/share/doc/libeigen3-dev/copyright "$out/licenses/Eigen-copyright"
 cp "$ort/LICENSE" "$out/licenses/ONNX-Runtime-LICENSE"
 cp "$ort/ThirdPartyNotices.txt" "$out/licenses/ONNX-Runtime-ThirdPartyNotices.txt"
