@@ -17,11 +17,10 @@ inline std::optional<AimRay> HandRay(V knuckle, V shoulder) {
     return AimRay{knuckle + direction * 0.03, direction};
 }
 
-inline std::optional<AimRay> PalmRay(V knuckle, V palmForward) {
+inline std::optional<AimRay> PalmRay(V palm, V palmForward) {
     const double length = Length(palmForward);
-    if (!std::isfinite(length) || length < 0.02 || !std::isfinite(Length(knuckle))) return std::nullopt;
-    const V direction = palmForward * (1 / length);
-    return AimRay{knuckle + direction * 0.03, direction};
+    if (!std::isfinite(length) || length < 0.02 || !std::isfinite(Length(palm))) return std::nullopt;
+    return AimRay{palm, palmForward * (1 / length)};
 }
 
 inline bool AimMoved(AimRay from, AimRay to) {
@@ -35,7 +34,7 @@ class HandAim {
 public:
     void Reset() { *this = {}; }
 
-    std::optional<AimRay> Step(V knuckle, V head, V headRight, bool right,
+    std::optional<AimRay> Step(V anchor, V head, V headRight, bool right,
                                uint32_t handId, bool stereo, int64_t captureNs, int64_t nowNs,
                                int smoothness, std::optional<V> palmForward = std::nullopt) {
         if (lastCaptureNs_ && captureNs == lastCaptureNs_ && handId == handId_)
@@ -44,7 +43,7 @@ public:
         // Preserve a nearby ray through short re-acquisitions, but never
         // carry one into a different part of the room or a restarted stream.
         const bool newAnchor = !lastCaptureNs_ || gap <= 0 || gap > 220'000'000 ||
-                               (handId != handId_ && Length(knuckle - lastKnuckle_) > 0.16);
+                               (handId != handId_ && Length(anchor - lastAnchor_) > 0.16);
         const double dt = std::clamp(gap / 1e9, 0.001, 0.08);
         if (newAnchor) {
             headAnchor_ = head;
@@ -61,10 +60,13 @@ public:
             if (distance > 0.16)
                 headAnchor_ = headAnchor_ + headDelta * ((1 - 0.16 / distance) * Alpha(3.0, dt));
         }
-        auto raw = palmForward ? PalmRay(knuckle, *palmForward) : std::nullopt;
+        auto raw = palmForward ? PalmRay(anchor, *palmForward) : std::nullopt;
         if (!raw && palmForward && ray_ && !newAnchor && handId == handId_)
             return Follow(nowNs, smoothness);
-        if (!raw) raw = HandRay(knuckle, headAnchor_ + shoulderOffset_);
+        if (!raw) {
+            raw = HandRay(anchor, headAnchor_ + shoulderOffset_);
+            if (raw && palmForward) raw->origin = anchor;
+        }
         if (!raw) {
             Reset();
             return std::nullopt;
@@ -89,7 +91,7 @@ public:
             }
         }
         target_ = *raw;
-        lastKnuckle_ = knuckle;
+        lastAnchor_ = anchor;
         lastCaptureNs_ = captureNs;
         handId_ = handId;
         stereo_ = stereo;
@@ -124,7 +126,7 @@ private:
 
     std::optional<AimRay> ray_;
     AimRay target_{};
-    V headAnchor_{}, shoulderOffset_{}, lastKnuckle_{};
+    V headAnchor_{}, shoulderOffset_{}, lastAnchor_{};
     V originVelocity_{}, directionVelocity_{};
     int64_t lastCaptureNs_ = 0, lastAimNs_ = 0, recoveringUntil_ = 0;
     uint32_t handId_ = 0;

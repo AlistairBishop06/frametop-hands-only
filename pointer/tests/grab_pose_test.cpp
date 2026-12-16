@@ -31,6 +31,7 @@ static void CheckAim() {
     const V headRight{1, 0, 0};
     int64_t ns = 1'000'000'000;
     const auto initial = aim.Step(stillHand, {}, headRight, true, 1, true, ns, ns, 50).value();
+    assert(Length(initial.origin - (stillHand + initial.direction * 0.03)) < 1e-8);
     // A head turn and small head translation should leave a stationary room-space hand aimed.
     ns += 33'000'000;
     const auto headTurn = aim.Step(stillHand, {0.03, 0.02, -0.05}, {0, 0, 1}, true, 1, true, ns, ns, 50).value();
@@ -71,28 +72,33 @@ static void CheckAim() {
 
 static void CheckPointWithHand() {
     HandAim aim;
-    const V knuckle{0.17, -0.16, -0.52};
+    const V palm{0.17, -0.16, -0.48};
     const V forward{0, 0, -0.08}, tilted{0.034, 0.02, -0.07};
     int64_t now = 1'000'000'000;
-    const auto step = [&](V at, V palm, V head = {}, V headRight = {1, 0, 0}) {
+    const auto step = [&](V at, V palmForward, V head = {}, V headRight = {1, 0, 0}) {
         now += 33'000'000;
-        return aim.Step(at, head, headRight, true, 1, true, now, now, 50, palm).value();
+        return aim.Step(at, head, headRight, true, 1, true, now, now, 50, palmForward).value();
     };
-    const auto initial = step(knuckle, forward);
-    const auto headMoved = step(knuckle, forward, {0.2, 0.1, 0}, {0, 0, 1});
+    const auto initial = step(palm, forward);
+    assert(Length(initial.origin - palm) < 1e-8);
+    const auto headMoved = step(palm, forward, {0.2, 0.1, 0}, {0, 0, 1});
     assert(Length(headMoved.direction - initial.direction) < 1e-8);
 
-    const auto turned = step(knuckle, tilted);
+    const auto turned = step(palm, tilted);
     assert(turned.direction.x > 0.2 && turned.direction.y > 0.1);
-    for (int i = 0; i < 12; ++i) step(knuckle, tilted);
-    const auto beforeLoss = step(knuckle, tilted);
+    assert(Length(turned.origin - palm) < 1e-8);
+    for (int i = 0; i < 12; ++i) step(palm, tilted);
+    const auto beforeLoss = step(palm, tilted);
     assert(Length(beforeLoss.direction - tilted * (1 / Length(tilted))) < 0.001);
-    const auto lost = step(knuckle, {});
+    const auto lost = step(palm, {});
     assert(Length(lost.direction - beforeLoss.direction) < 0.001);
 
-    const auto moved = step(knuckle + V{0.12, 0, 0}, tilted);
+    const auto moved = step(palm + V{0.12, 0, 0}, tilted);
     assert(moved.origin.x > turned.origin.x + 0.09);
     assert(Length(moved.direction - beforeLoss.direction) < 0.001);
+
+    aim.Reset();
+    assert(Length(step(palm, {}).origin - palm) < 1e-8);
 }
 
 static void CheckGrabJitter(int cameraTicks) {

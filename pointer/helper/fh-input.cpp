@@ -571,14 +571,17 @@ int main(int argc, char **argv) {
     const auto aimFromHand = [&](const handcut::Hand &sample, V knuckle, int64_t now) {
         const auto &head = hands.captureHead();
         const V headRight{head.m[0][0], head.m[1][0], head.m[2][0]};
+        V anchor = knuckle;
         std::optional<V> palmForward;
         if (aimStyle == framehands::AimStyle::PointWithHand) {
             // Use the base of each finger so curling the index to pinch cannot steer the beam.
             const V palmFront = (Point(sample.p[5]) + Point(sample.p[9]) +
                                  Point(sample.p[13]) + Point(sample.p[17])) * 0.25;
-            palmForward = palmFront - Point(sample.p[0]);
+            const V wrist = Point(sample.p[0]);
+            anchor = (wrist + palmFront) * 0.5;
+            palmForward = palmFront - wrist;
         }
-        return aim.Step(knuckle, Position(head), headRight, sample.right, sample.id, sample.stereo,
+        return aim.Step(anchor, Position(head), headRight, sample.right, sample.id, sample.stereo,
                         sample.captureNs, now, smoothness, palmForward);
     };
     const auto gazeRay = [&](AimRay head, int64_t now) {
