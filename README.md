@@ -4,11 +4,9 @@ FrameHands is a standalone fork of [Frametop](https://github.com/DeeJanuz/framet
 
 ## Videos
 
-https://github.com/user-attachments/assets/c54dd16b-259a-4c39-ab1a-a1fc931f3f94
-
-https://github.com/user-attachments/assets/5018c196-aec9-4d24-bae9-d963316f9b3a
-
 https://github.com/user-attachments/assets/d31556e3-e168-478f-afe6-6e1b06d02231
+
+https://github.com/user-attachments/assets/16417a40-1960-4fb9-8dd4-6f234cd88a0f
 
 
 ## What it does
@@ -27,15 +25,13 @@ Hand input is for SteamVR menus and panels.
 
 ## Install
 
-Open Konsole in the logged-in SteamOS session and run the installer as `steamos`. No administrator password is needed.
+Open Konsole as `steamos` to install the latest stable release.
 
 ```bash
-git clone https://github.com/AlistairBishop06/frametop-hands-only.git
+git clone --depth 1 https://github.com/AlistairBishop06/frametop-hands-only.git
 cd frametop-hands-only
 ./install.sh
 ```
-
-Restart SteamVR when ready to load the camera hook and input driver. If you're upgrading from a release that asks for a password, run the new release's installer once to switch to password-free updates.
 
 Open **FrameHands** from **+ → Launch Application**. Under **Updates**, choose **Stable** for releases or **Dev** for prereleases. The dashboard shows a notice when a newer build is available.
 
@@ -43,10 +39,9 @@ The first-run tutorial covers tracking, calibration, interaction, hand visuals, 
 
 ## Uninstall
 
-From the source checkout on the Frame:
+Run the uninstaller from the FrameHands folder.
 
 ```bash
-cd ~/frametop-hands-only
 ./uninstall.sh
 ```
 
