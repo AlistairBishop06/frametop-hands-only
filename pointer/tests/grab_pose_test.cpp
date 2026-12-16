@@ -73,23 +73,37 @@ static void CheckAim() {
 static void CheckPointWithHand() {
     HandAim aim;
     const V palm{0.17, -0.16, -0.48};
-    const V forward{0, 0, -0.08}, tilted{0.034, 0.02, -0.07};
+    const V along{0, 0, -0.08}, across{0.05, 0, -0.01};
+    const V normal = PalmNormal(along, across, true);
+    assert(Length(normal - V{0, -1, 0}) < 1e-8);
+    assert(Length(PalmNormal(along, across * -1, false) - normal) < 1e-8);
+    assert(Length(PalmNormal(along, along, true)) < 1e-8);
+
+    const auto tilt = Roll(0.45) * Pitch(0.30);
+    const V tiltedAlong = Rotate(tilt, along), tiltedAcross = Rotate(tilt, across);
+    const V tilted = PalmNormal(tiltedAlong, tiltedAcross, true);
+    assert(Length(tilted - Rotate(tilt, normal)) < 1e-8);
+    assert(std::abs(Dot(tilted, tiltedAlong)) < 1e-8);
+    assert(std::abs(Dot(tilted, tiltedAcross)) < 1e-8);
+    assert(Length(PalmNormal(tiltedAlong, tiltedAcross * -1, false) - tilted) < 1e-8);
+
     int64_t now = 1'000'000'000;
-    const auto step = [&](V at, V palmForward, V head = {}, V headRight = {1, 0, 0}) {
+    const auto step = [&](V at, V palmNormal, V head = {}, V headRight = {1, 0, 0}) {
         now += 33'000'000;
-        return aim.Step(at, head, headRight, true, 1, true, now, now, 50, palmForward).value();
+        return aim.Step(at, head, headRight, true, 1, true, now, now, 50, palmNormal).value();
     };
-    const auto initial = step(palm, forward);
+    const auto initial = step(palm, normal);
     assert(Length(initial.origin - palm) < 1e-8);
-    const auto headMoved = step(palm, forward, {0.2, 0.1, 0}, {0, 0, 1});
+    assert(Length(initial.direction - normal) < 1e-8);
+    const auto headMoved = step(palm, normal, {0.2, 0.1, 0}, {0, 0, 1});
     assert(Length(headMoved.direction - initial.direction) < 1e-8);
 
     const auto turned = step(palm, tilted);
-    assert(turned.direction.x > 0.2 && turned.direction.y > 0.1);
+    assert(turned.direction.x > 0.2 && turned.direction.z < -0.1);
     assert(Length(turned.origin - palm) < 1e-8);
     for (int i = 0; i < 12; ++i) step(palm, tilted);
     const auto beforeLoss = step(palm, tilted);
-    assert(Length(beforeLoss.direction - tilted * (1 / Length(tilted))) < 0.001);
+    assert(Length(beforeLoss.direction - tilted) < 0.001);
     const auto lost = step(palm, {});
     assert(Length(lost.direction - beforeLoss.direction) < 0.001);
 
@@ -97,8 +111,8 @@ static void CheckPointWithHand() {
     assert(moved.origin.x > turned.origin.x + 0.09);
     assert(Length(moved.direction - beforeLoss.direction) < 0.001);
 
-    aim.Reset();
-    assert(Length(step(palm, {}).origin - palm) < 1e-8);
+    now += 250'000'000;
+    assert(!aim.Step(palm, {}, {1, 0, 0}, true, 1, true, now, now, 50, V{}));
 }
 
 static void CheckGrabJitter(int cameraTicks) {

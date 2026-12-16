@@ -572,17 +572,17 @@ int main(int argc, char **argv) {
         const auto &head = hands.captureHead();
         const V headRight{head.m[0][0], head.m[1][0], head.m[2][0]};
         V anchor = knuckle;
-        std::optional<V> palmForward;
+        std::optional<V> palmNormal;
         if (aimStyle == framehands::AimStyle::PointWithHand) {
-            // Use the base of each finger so curling the index to pinch cannot steer the beam.
-            const V palmFront = (Point(sample.p[5]) + Point(sample.p[9]) +
-                                 Point(sample.p[13]) + Point(sample.p[17])) * 0.25;
+            // Wrist and knuckle bases describe the palm plane during a pinch.
+            const V index = Point(sample.p[5]), little = Point(sample.p[17]);
+            const V palmFront = (index + Point(sample.p[9]) + Point(sample.p[13]) + little) * 0.25;
             const V wrist = Point(sample.p[0]);
             anchor = (wrist + palmFront) * 0.5;
-            palmForward = palmFront - wrist;
+            palmNormal = pointer_pose::PalmNormal(palmFront - wrist, little - index, sample.right);
         }
         return aim.Step(anchor, Position(head), headRight, sample.right, sample.id, sample.stereo,
-                        sample.captureNs, now, smoothness, palmForward);
+                        sample.captureNs, now, smoothness, palmNormal);
     };
     const auto gazeRay = [&](AimRay head, int64_t now) {
         if (gazeSource != framehands::GazeSource::Eyes) return head;
@@ -1236,6 +1236,12 @@ int main(int argc, char **argv) {
                 if (pressed && !grabPose &&
                     (!g.down || now-g.beginNs > 4'000'000'000ll) && now-pressAt > 50'000'000ll)
                     releasePinch(now);
+            } else if (aimStyle == framehands::AimStyle::PointWithHand) {
+                if (pressed) releasePinch(now);
+                if (grabPose && grabPose->HoldingRelease(now))
+                    SendPoses(fd, sentLaser, grabPose->Pose());
+                else
+                    resetInteraction();
             }
         }
     }

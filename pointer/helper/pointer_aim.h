@@ -17,10 +17,21 @@ inline std::optional<AimRay> HandRay(V knuckle, V shoulder) {
     return AimRay{knuckle + direction * 0.03, direction};
 }
 
-inline std::optional<AimRay> PalmRay(V palm, V palmForward) {
-    const double length = Length(palmForward);
+inline V PalmNormal(V along, V across, bool right) {
+    const double length = Length(along);
+    if (!std::isfinite(length) || length < 0.02) return {};
+    // Across runs from index to little finger. Mirroring it for the left hand
+    // keeps the normal pointing out of the palm for both hands.
+    const V normal = Cross(along * (1 / length), across);
+    const double width = Length(normal);
+    if (!std::isfinite(width) || width < 0.008) return {};
+    return normal * ((right ? 1.0 : -1.0) / width);
+}
+
+inline std::optional<AimRay> PalmRay(V palm, V palmNormal) {
+    const double length = Length(palmNormal);
     if (!std::isfinite(length) || length < 0.02 || !std::isfinite(Length(palm))) return std::nullopt;
-    return AimRay{palm, palmForward * (1 / length)};
+    return AimRay{palm, palmNormal * (1 / length)};
 }
 
 inline bool AimMoved(AimRay from, AimRay to) {
@@ -36,7 +47,7 @@ public:
 
     std::optional<AimRay> Step(V anchor, V head, V headRight, bool right,
                                uint32_t handId, bool stereo, int64_t captureNs, int64_t nowNs,
-                               int smoothness, std::optional<V> palmForward = std::nullopt) {
+                               int smoothness, std::optional<V> palmNormal = std::nullopt) {
         if (lastCaptureNs_ && captureNs == lastCaptureNs_ && handId == handId_)
             return Follow(nowNs, smoothness);
         const int64_t gap = captureNs - lastCaptureNs_;
@@ -60,13 +71,9 @@ public:
             if (distance > 0.16)
                 headAnchor_ = headAnchor_ + headDelta * ((1 - 0.16 / distance) * Alpha(3.0, dt));
         }
-        auto raw = palmForward ? PalmRay(anchor, *palmForward) : std::nullopt;
-        if (!raw && palmForward && ray_ && !newAnchor && handId == handId_)
+        const auto raw = palmNormal ? PalmRay(anchor, *palmNormal) : HandRay(anchor, headAnchor_ + shoulderOffset_);
+        if (!raw && palmNormal && ray_ && !newAnchor && handId == handId_)
             return Follow(nowNs, smoothness);
-        if (!raw) {
-            raw = HandRay(anchor, headAnchor_ + shoulderOffset_);
-            if (raw && palmForward) raw->origin = anchor;
-        }
         if (!raw) {
             Reset();
             return std::nullopt;
