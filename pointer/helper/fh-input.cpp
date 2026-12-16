@@ -64,6 +64,10 @@ using pointer_pose::WristRotation;
 int64_t NowNs() { return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count(); }
 V Position(const vr::HmdMatrix34_t &m) { return {m.m[0][3], m.m[1][3], m.m[2][3]}; }
 V Point(const float p[3]) { return {p[0], p[1], p[2]}; }
+std::optional<Quaternion> WristFromLandmarks(const handcut::Hand &hand) {
+    const V across = Point(hand.p[17]) - Point(hand.p[5]);
+    return WristRotation(Point(hand.p[9]) - Point(hand.p[0]), hand.right ? across : across * -1);
+}
 V Local(const vr::HmdMatrix34_t &m, V p) {
     return {m.m[0][3]+m.m[0][0]*p.x+m.m[0][1]*p.y+m.m[0][2]*p.z,
             m.m[1][3]+m.m[1][0]*p.x+m.m[1][1]*p.y+m.m[1][2]*p.z,
@@ -571,18 +575,10 @@ int main(int argc, char **argv) {
     const auto aimFromHand = [&](const handcut::Hand &sample, V knuckle, int64_t now) {
         const auto &head = hands.captureHead();
         const V headRight{head.m[0][0], head.m[1][0], head.m[2][0]};
-        V anchor = knuckle;
-        std::optional<V> palmNormal;
-        if (aimStyle == framehands::AimStyle::PointWithHand) {
-            // Wrist and knuckle bases describe the palm plane during a pinch.
-            const V index = Point(sample.p[5]), little = Point(sample.p[17]);
-            const V palmFront = (index + Point(sample.p[9]) + Point(sample.p[13]) + little) * 0.25;
-            const V wrist = Point(sample.p[0]);
-            anchor = (wrist + palmFront) * 0.5;
-            palmNormal = pointer_pose::PalmNormal(palmFront - wrist, little - index, sample.right);
-        }
-        return aim.Step(anchor, Position(head), headRight, sample.right, sample.id, sample.stereo,
-                        sample.captureNs, now, smoothness, palmNormal);
+        const auto wrist = aimStyle == framehands::AimStyle::PointWithHand ?
+            WristFromLandmarks(sample) : std::nullopt;
+        return aim.Step(knuckle, Position(head), headRight, sample.right, sample.id, sample.stereo,
+                        sample.captureNs, now, smoothness, wrist);
     };
     const auto gazeRay = [&](AimRay head, int64_t now) {
         if (gazeSource != framehands::GazeSource::Eyes) return head;
@@ -1182,8 +1178,7 @@ int main(int argc, char **argv) {
                 const auto wrist = [&](bool fitted) {
                     if (fitted) return sample.fit ?
                         WristRotation(Point(sample.wristForward), Point(sample.wristRight)) : std::nullopt;
-                    const V across = Point(sample.p[17]) - Point(sample.p[5]);
-                    return WristRotation(Point(sample.p[9]) - Point(sample.p[0]), sample.right ? across : across * -1);
+                    return WristFromLandmarks(sample);
                 };
                 if (grabPose && !holdingRelease && now - pressAt >= kGrabStartHoldNs) {
                     // Keep the last wrist contribution if a sample is missing.
@@ -1236,12 +1231,6 @@ int main(int argc, char **argv) {
                 if (pressed && !grabPose &&
                     (!g.down || now-g.beginNs > 4'000'000'000ll) && now-pressAt > 50'000'000ll)
                     releasePinch(now);
-            } else if (aimStyle == framehands::AimStyle::PointWithHand) {
-                if (pressed) releasePinch(now);
-                if (grabPose && grabPose->HoldingRelease(now))
-                    SendPoses(fd, sentLaser, grabPose->Pose());
-                else
-                    resetInteraction();
             }
         }
     }

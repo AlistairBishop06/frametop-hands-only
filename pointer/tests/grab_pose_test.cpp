@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <iostream>
+#include <utility>
 
 using namespace pointer_pose;
 
@@ -71,48 +72,41 @@ static void CheckAim() {
 }
 
 static void CheckPointWithHand() {
-    HandAim aim;
-    const V palm{0.17, -0.16, -0.48};
-    const V along{0, 0, -0.08}, across{0.05, 0, -0.01};
-    const V normal = PalmNormal(along, across, true);
-    assert(Length(normal - V{0, -1, 0}) < 1e-8);
-    assert(Length(PalmNormal(along, across * -1, false) - normal) < 1e-8);
-    assert(Length(PalmNormal(along, along, true)) < 1e-8);
+    for (const bool right : {false, true}) {
+        HandAim point, move;
+        const V knuckle{right ? 0.17 : -0.17, -0.16, -0.52};
+        const V moved = knuckle + V{0.12, 0.03, 0};
+        const auto neutral = Roll(right ? 0.50 : -0.50) * Pitch(-0.65);
+        const auto tilt = Pitch(0.30);
+        const auto tilted = tilt * neutral;
+        int64_t now = 1'000'000'000;
+        const auto step = [&](V at, std::optional<Quaternion> wrist, uint32_t handId = 1) {
+            now += 33'000'000;
+            const V headRight{1, 0, 0};
+            const auto regular = move.Step(at, {}, headRight, right, handId, true, now, now, 50).value();
+            const auto pointing = point.Step(at, {}, headRight, right, handId, true, now, now, 50, wrist).value();
+            assert(Length(pointing.origin - regular.origin) < 1e-8);
+            return std::pair{pointing, regular};
+        };
+        const auto [initial, regular] = step(knuckle, neutral);
+        assert(Length(initial.direction - regular.direction) < 1e-8);
+        const auto [translated, regularMoved] = step(moved, neutral);
+        assert(Length(translated.direction - regularMoved.direction) < 1e-8);
+        assert(AimMoved(initial, translated));
 
-    const auto tilt = Roll(0.45) * Pitch(0.30);
-    const V tiltedAlong = Rotate(tilt, along), tiltedAcross = Rotate(tilt, across);
-    const V tilted = PalmNormal(tiltedAlong, tiltedAcross, true);
-    assert(Length(tilted - Rotate(tilt, normal)) < 1e-8);
-    assert(std::abs(Dot(tilted, tiltedAlong)) < 1e-8);
-    assert(std::abs(Dot(tilted, tiltedAcross)) < 1e-8);
-    assert(Length(PalmNormal(tiltedAlong, tiltedAcross * -1, false) - tilted) < 1e-8);
+        const auto [turnStarted, regularStill] = step(moved, tilted);
+        assert(turnStarted.direction.y > regularStill.direction.y + 0.10);
+        for (int i = 0; i < 18; ++i) step(moved, tilted);
+        const auto [held, regularHeld] = step(moved, std::nullopt);
+        assert(Length(held.direction - Rotate(tilt, regularHeld.direction)) < 0.001);
+        for (int i = 0; i < 18; ++i) step(moved, neutral);
+        const auto [relaxed, regularRelaxed] = step(moved, neutral);
+        assert(Length(relaxed.direction - regularRelaxed.direction) < 0.001);
 
-    int64_t now = 1'000'000'000;
-    const auto step = [&](V at, V palmNormal, V head = {}, V headRight = {1, 0, 0}) {
-        now += 33'000'000;
-        return aim.Step(at, head, headRight, true, 1, true, now, now, 50, palmNormal).value();
-    };
-    const auto initial = step(palm, normal);
-    assert(Length(initial.origin - palm) < 1e-8);
-    assert(Length(initial.direction - normal) < 1e-8);
-    const auto headMoved = step(palm, normal, {0.2, 0.1, 0}, {0, 0, 1});
-    assert(Length(headMoved.direction - initial.direction) < 1e-8);
-
-    const auto turned = step(palm, tilted);
-    assert(turned.direction.x > 0.2 && turned.direction.z < -0.1);
-    assert(Length(turned.origin - palm) < 1e-8);
-    for (int i = 0; i < 12; ++i) step(palm, tilted);
-    const auto beforeLoss = step(palm, tilted);
-    assert(Length(beforeLoss.direction - tilted) < 0.001);
-    const auto lost = step(palm, {});
-    assert(Length(lost.direction - beforeLoss.direction) < 0.001);
-
-    const auto moved = step(palm + V{0.12, 0, 0}, tilted);
-    assert(moved.origin.x > turned.origin.x + 0.09);
-    assert(Length(moved.direction - beforeLoss.direction) < 0.001);
-
-    now += 250'000'000;
-    assert(!aim.Step(palm, {}, {1, 0, 0}, true, 1, true, now, now, 50, V{}));
+        now += 250'000'000;
+        const auto [reacquired, regularReacquired] = step(moved, tilted);
+        assert(Length(reacquired.direction - regularReacquired.direction) < 1e-8);
+    }
 }
 
 static void CheckGrabJitter(int cameraTicks) {

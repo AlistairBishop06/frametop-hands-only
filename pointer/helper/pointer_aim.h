@@ -17,23 +17,6 @@ inline std::optional<AimRay> HandRay(V knuckle, V shoulder) {
     return AimRay{knuckle + direction * 0.03, direction};
 }
 
-inline V PalmNormal(V along, V across, bool right) {
-    const double length = Length(along);
-    if (!std::isfinite(length) || length < 0.02) return {};
-    // Across runs from index to little finger. Mirroring it for the left hand
-    // keeps the normal pointing out of the palm for both hands.
-    const V normal = Cross(along * (1 / length), across);
-    const double width = Length(normal);
-    if (!std::isfinite(width) || width < 0.008) return {};
-    return normal * ((right ? 1.0 : -1.0) / width);
-}
-
-inline std::optional<AimRay> PalmRay(V palm, V palmNormal) {
-    const double length = Length(palmNormal);
-    if (!std::isfinite(length) || length < 0.02 || !std::isfinite(Length(palm))) return std::nullopt;
-    return AimRay{palm, palmNormal * (1 / length)};
-}
-
 inline bool AimMoved(AimRay from, AimRay to) {
     // A small change in direction matters more than the same motion at
     // the ray's origin when aiming at a panel across the room.
@@ -47,7 +30,7 @@ public:
 
     std::optional<AimRay> Step(V anchor, V head, V headRight, bool right,
                                uint32_t handId, bool stereo, int64_t captureNs, int64_t nowNs,
-                               int smoothness, std::optional<V> palmNormal = std::nullopt) {
+                               int smoothness, std::optional<Quaternion> wrist = std::nullopt) {
         if (lastCaptureNs_ && captureNs == lastCaptureNs_ && handId == handId_)
             return Follow(nowNs, smoothness);
         const int64_t gap = captureNs - lastCaptureNs_;
@@ -71,13 +54,22 @@ public:
             if (distance > 0.16)
                 headAnchor_ = headAnchor_ + headDelta * ((1 - 0.16 / distance) * Alpha(3.0, dt));
         }
-        const auto raw = palmNormal ? PalmRay(anchor, *palmNormal) : HandRay(anchor, headAnchor_ + shoulderOffset_);
-        if (!raw && palmNormal && ray_ && !newAnchor && handId == handId_)
-            return Follow(nowNs, smoothness);
+        auto raw = HandRay(anchor, headAnchor_ + shoulderOffset_);
         if (!raw) {
             Reset();
             return std::nullopt;
         }
+        if (newAnchor || handId != handId_) {
+            wristReference_.reset();
+            wristOffset_ = {1, 0, 0, 0};
+        }
+        // Start with the same ray as Move hand. Steer around its origin
+        // using changes from the first tracked wrist pose for this hand.
+        if (wrist) {
+            if (!wristReference_) wristReference_ = *wrist;
+            wristOffset_ = *wrist * wristReference_->Conjugate();
+        }
+        if (wristReference_) raw->direction = Rotate(wristOffset_, raw->direction);
         if (newAnchor || !ray_) {
             ray_ = raw;
             originVelocity_ = directionVelocity_ = {};
@@ -132,6 +124,8 @@ private:
     }
 
     std::optional<AimRay> ray_;
+    std::optional<Quaternion> wristReference_;
+    Quaternion wristOffset_{1, 0, 0, 0};
     AimRay target_{};
     V headAnchor_{}, shoulderOffset_{}, lastAnchor_{};
     V originVelocity_{}, directionVelocity_{};
