@@ -13,6 +13,7 @@ struct QuickMenuPointer {
     uint32_t hand = 0;
     bool pinching = false;
     std::optional<AimRay> ray;
+    std::optional<AimRay> pinchRay;
     std::optional<V> fingertip;
     int64_t captureNs = 0;
     bool touchSound = false;

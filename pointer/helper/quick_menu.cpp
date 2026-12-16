@@ -393,8 +393,9 @@ QuickMenuFrame QuickMenu::Step(std::optional<V> palm, V viewer, const QuickMenuP
         return {};
     }
 
-    const auto depth = pointer.ray ? plane->Intersect(*pointer.ray) : std::nullopt;
-    const int aimed = depth ? p.Hit(plane->Project(pointer.ray->origin + pointer.ray->direction * *depth)) : -1;
+    const auto &ray = pointer.pinchRay ? pointer.pinchRay : pointer.ray;
+    const auto depth = ray ? plane->Intersect(*ray) : std::nullopt;
+    const int aimed = depth ? p.Hit(plane->Project(ray->origin + ray->direction * *depth)) : -1;
     std::optional<TouchPoint> point;
     if (pointer.fingertip) {
         const auto uv = plane->Project(*pointer.fingertip);
@@ -426,7 +427,7 @@ QuickMenuFrame QuickMenu::Step(std::optional<V> palm, V viewer, const QuickMenuP
     p.feedback.Play(false);
     p.feedback.Hover(marker(contact.hover), contact.hover ? contact.hover->gap : 0, contact.down, range);
     p.feedback.Ripple(0, marker(p.ripple), now - p.rippleAt, range);
-    int hit = p.click.Step(pointer.hand, pointer.pinching, aimed);
+    int hit = p.click.Step(pointer.hand, pointer.pinching, aimed, pointer.pinchRay.has_value());
     if (contact.tap && !p.child) {
         hit = p.Hit(uv(*contact.tap));
         if (hit >= 0) {

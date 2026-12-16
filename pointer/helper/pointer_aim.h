@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pointer_rotation.h"
+#include <array>
 
 namespace pointer_pose {
 
@@ -23,6 +24,68 @@ inline bool AimMoved(AimRay from, AimRay to) {
     return Length(to.origin - from.origin) > 0.012 ||
            Length(to.direction - from.direction) > 0.015;
 }
+
+class PinchAimHistory {
+public:
+    void Remember(AimRay ray, uint32_t hand, int64_t captureNs) {
+        if (hand != hand_ || captureNs < samples_[latest_].captureNs) {
+            *this = {};
+            hand_ = hand;
+        }
+        if (samples_[latest_].captureNs != captureNs)
+            latest_ = (latest_ + 1) % samples_.size();
+        samples_[latest_] = {ray, captureNs};
+    }
+
+    std::optional<AimRay> BeforePinch(uint32_t hand, int64_t beginNs) const {
+        if (hand != hand_) return std::nullopt;
+        std::optional<AimRay> recent;
+        for (std::size_t i = 0; i < samples_.size(); ++i) {
+            const auto &sample = samples_[(latest_ + samples_.size() - i) % samples_.size()];
+            const auto age = beginNs - sample.captureNs;
+            if (!sample.captureNs || age <= 0 || age > 145'000'000) continue;
+            if (age >= 55'000'000) return sample.ray;
+            if (!recent) recent = sample.ray;
+        }
+        return recent;
+    }
+
+private:
+    struct Sample { AimRay ray{}; int64_t captureNs = 0; };
+    std::array<Sample, 12> samples_{};
+    std::size_t latest_ = 0;
+    uint32_t hand_ = 0;
+};
+
+class PointDragIntent {
+public:
+    void Begin(AimRay liveAim, std::optional<Quaternion> wrist) {
+        start_ = liveAim;
+        wrist_ = wrist;
+        movedSince_ = 0;
+    }
+
+    bool Update(AimRay liveAim, std::optional<Quaternion> wrist, int64_t pressAt, int64_t now) {
+        // Learn where the hand settles after closing the pinch. A pose change
+        // while the fingers are closing cannot by itself start a drag.
+        if (now - pressAt < 65'000'000) {
+            start_ = liveAim;
+            if (wrist) wrist_ = wrist;
+            return false;
+        }
+        const bool moved = Length(liveAim.origin - start_.origin) > 0.022 ||
+                           Length(liveAim.direction - start_.direction) > 0.050 ||
+                           (wrist_ && wrist && RotationDistance(*wrist_, *wrist) > 0.12);
+        if (!moved) movedSince_ = 0;
+        else if (!movedSince_) movedSince_ = now;
+        return movedSince_ && now - movedSince_ >= 35'000'000;
+    }
+
+private:
+    AimRay start_{};
+    std::optional<Quaternion> wrist_;
+    int64_t movedSince_ = 0;
+};
 
 class HandAim {
 public:
@@ -59,17 +122,8 @@ public:
             Reset();
             return std::nullopt;
         }
-        if (newAnchor || handId != handId_) {
-            wristReference_.reset();
-            wristOffset_ = {1, 0, 0, 0};
-        }
-        // Start with the same ray as Move hand. Steer around its origin
-        // using changes from the first tracked wrist pose for this hand.
-        if (wrist) {
-            if (!wristReference_) wristReference_ = *wrist;
-            wristOffset_ = *wrist * wristReference_->Conjugate();
-        }
-        if (wristReference_) raw->direction = Rotate(wristOffset_, raw->direction);
+        UpdateWrist(wrist, newAnchor || handId != handId_,
+                    stereo != stereo_ || gap > 100'000'000, dt);
         if (newAnchor || !ray_) {
             ray_ = raw;
             originVelocity_ = directionVelocity_ = {};
@@ -102,6 +156,30 @@ private:
         return -std::expm1(-6.283185307179586 * hz * dt);
     }
 
+    void UpdateWrist(std::optional<Quaternion> wrist, bool newHand, bool recovering, double dt) {
+        const Quaternion identity{1, 0, 0, 0};
+        if (newHand) {
+            wristReference_.reset();
+            wristTarget_ = wristOffset_ = identity;
+            wristVelocity_ = {};
+        }
+        if (!wrist || recovering) wristVelocity_ = {};
+        if (!wrist) return;
+        if (!wristReference_) wristReference_ = *wrist;
+        const auto target = *wrist * wristReference_->Conjugate();
+        auto change = target * wristTarget_.Conjugate();
+        if (change.w < 0) change = {-change.w, -change.x, -change.y, -change.z};
+        const V axis{change.x, change.y, change.z};
+        const double length = Length(axis);
+        // Alternating wrist noise cancels in the signed rate. Only a steady
+        // turn raises the filter cutoff. Keep the shoulder ray independent.
+        if (!recovering) {
+            const V speed = length > 1e-8 ? axis * (2 * std::atan2(length, change.w) / (length * dt)) : V{};
+            wristVelocity_ = wristVelocity_ + (speed - wristVelocity_) * Alpha(1.8, dt);
+        }
+        wristTarget_ = target;
+    }
+
     std::optional<AimRay> Follow(int64_t nowNs, int smoothness) {
         // Advance the visible ray between camera frames, but estimate motion
         // only from actual samples. Signed velocities cancel alternating noise.
@@ -120,15 +198,19 @@ private:
             (target_.direction - ray_->direction) * alpha(directionVelocity_, 28.0, 0.16);
         const double n = Length(direction);
         ray_->direction = n > 1e-6 ? direction * (1 / n) : target_.direction;
-        return ray_;
+        if (!wristReference_) return ray_;
+        const double wristMotion = std::max(0.0, Length(wristVelocity_) - 0.8);
+        const double wristHz = std::min(1.15 + 1.85 * level * level + 3.2 * wristMotion, 13.0);
+        wristOffset_ = BlendRotation(wristOffset_, wristTarget_, Alpha(wristHz, dt));
+        return AimRay{ray_->origin, Rotate(wristOffset_, ray_->direction)};
     }
 
     std::optional<AimRay> ray_;
     std::optional<Quaternion> wristReference_;
-    Quaternion wristOffset_{1, 0, 0, 0};
+    Quaternion wristOffset_{1, 0, 0, 0}, wristTarget_{1, 0, 0, 0};
     AimRay target_{};
     V headAnchor_{}, shoulderOffset_{}, lastAnchor_{};
-    V originVelocity_{}, directionVelocity_{};
+    V originVelocity_{}, directionVelocity_{}, wristVelocity_{};
     int64_t lastCaptureNs_ = 0, lastAimNs_ = 0, recoveringUntil_ = 0;
     uint32_t handId_ = 0;
     bool stereo_ = false;

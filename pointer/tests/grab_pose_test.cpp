@@ -109,6 +109,58 @@ static void CheckPointWithHand() {
     }
 }
 
+static void CheckPointWristJitter() {
+    HandAim aim;
+    const V knuckle{0.17, -0.16, -0.52}, headRight{1, 0, 0};
+    int64_t now = 1'000'000'000;
+    const auto step = [&](Quaternion wrist) {
+        now += 33'000'000;
+        return aim.Step(knuckle, {}, headRight, true, 1, true, now, now, 50, wrist).value();
+    };
+    const auto initial = step(Pitch(0));
+    for (int i = 0; i < 50; ++i) {
+        const auto ray = step(Pitch(i % 2 ? 0.052 : -0.052));
+        if (i > 10) assert(Length(ray.direction - initial.direction) < 0.010);
+    }
+    const auto turned = step(Pitch(0.3));
+    assert(turned.direction.y > initial.direction.y + 0.16);
+    assert(Length(turned.origin - initial.origin) < 1e-8);
+}
+
+static void CheckPointPinch() {
+    PinchAimHistory history;
+    PointDragIntent drag;
+    const int64_t start = 1'000'000'000;
+    const auto time = [&](int ms) { return start + ms * 1'000'000ll; };
+    const AimRay previous{{0, 0, 0}, {0, 0, -1}};
+    const AimRay button{{0.020, 0, 0}, {0, 0, -1}};
+    const AimRay closing{{0.028, 0, 0}, Rotate(Pitch(0.04), button.direction)};
+    history.Remember(previous, 1, time(0));
+    history.Remember(button, 1, time(33));
+    history.Remember(closing, 1, time(66));
+    history.Remember(closing, 1, time(99));
+    assert(Length(history.BeforePinch(1, time(100))->origin - button.origin) < 1e-8);
+    assert(!history.BeforePinch(2, time(100)));
+    assert(!history.BeforePinch(1, time(300)));
+
+    // The drag check begins at trigger down so the pinch's initial shift
+    // cannot be counted as movement away from the older click target.
+    drag.Begin(closing, Roll(0));
+    const AimRay twitch{{0.037, 0, 0}, Rotate(Pitch(0.06), button.direction)};
+    assert(!drag.Update(twitch, Roll(0.08), time(100), time(220)));
+    const AimRay pull{{0.060, 0, 0}, closing.direction};
+    assert(!drag.Update(pull, Roll(0), time(100), time(230)));
+    assert(!drag.Update(closing, Roll(0), time(100), time(249)));
+    assert(!drag.Update(pull, Roll(0), time(100), time(260)));
+    assert(drag.Update(pull, Roll(0), time(100), time(300)));
+
+    drag.Begin(closing, Roll(0));
+    assert(!drag.Update(closing, Roll(0.15), time(350), time(410)));
+    assert(!drag.Update(closing, Roll(0.15), time(350), time(455)));
+    assert(!drag.Update(closing, Roll(0.31), time(350), time(470)));
+    assert(drag.Update(closing, Roll(0.31), time(350), time(510)));
+}
+
 static void CheckGrabJitter(int cameraTicks) {
     const Quaternion neutral = Roll(0);
     const PointerPose start{{0, 0, 0}, neutral};
@@ -492,6 +544,8 @@ static void CheckQuickMenu() {
     assert(click.Step(1, true, 1) == 0);   // activate the aim before the pinch
     assert(click.Step(1, true, 1) == -1);
     assert(click.Step(2, true, 1) == -1);  // newly acquired hand
+    assert(click.Step(2, false, 1) == -1);
+    assert(click.Step(2, true, 0, true) == 0);  // use the recorded pre-pinch ray
     using namespace framehands;
     assert(QuickMenuAnchorSide("left") == 0);
     assert(QuickMenuAnchorSide("right") == 1);
@@ -626,6 +680,8 @@ static void CheckDirectTouch() {
 int main() {
     CheckAim();
     CheckPointWithHand();
+    CheckPointWristJitter();
+    CheckPointPinch();
     CheckGrabJitter(3);  // 30 Hz cameras
     CheckGrabJitter(6);  // 15 Hz cameras
     CheckGrab();

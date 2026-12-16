@@ -572,6 +572,17 @@ int main(int argc, char **argv) {
         return std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
     };
     int smoothness = pointerSmoothness();
+    pointer_pose::PinchAimHistory pinchAimHistory;
+    pointer_pose::PointDragIntent pointDrag;
+    const auto resetHandAim = [&] {
+        aim.Reset();
+        pinchAimHistory = {};
+    };
+    const auto rememberPointAim = [&](AimRay ray, const handcut::Hand &sample, const handcut::Gesture &g) {
+        // Keep the last open-hand ray while the fingertips approach each other.
+        if (g.handId == sample.id && g.tracked && (g.down || g.strength > 0.3f)) return;
+        pinchAimHistory.Remember(ray, sample.id, sample.captureNs);
+    };
     const auto aimFromHand = [&](const handcut::Hand &sample, V knuckle, int64_t now) {
         const auto &head = hands.captureHead();
         const V headRight{head.m[0][0], head.m[1][0], head.m[2][0]};
@@ -663,7 +674,7 @@ int main(int argc, char **argv) {
         pending[0] = pending[1] = seenSince[0] = seenSince[1] = 0;
         initialized[0] = initialized[1] = false;
         sentAt = clickReleaseUntil = 0;
-        aim.Reset();
+        resetHandAim();
         grabPose.reset();
     };
     auto stopMenu = [&] {
@@ -816,7 +827,7 @@ int main(int argc, char **argv) {
             const int previousAnchor = quickMenu.AnchorSide();
             quickMenu.RefreshSettings();
             if (previousAnchor != quickMenu.AnchorSide()) {
-                aim.Reset();
+                resetHandAim();
                 gazeDot.Hide();
             }
             touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
@@ -867,7 +878,7 @@ int main(int argc, char **argv) {
         if (aimStyle != requestedAimStyle && !pressed && !grabPose && !pending[0] && !pending[1] &&
             !hands.pinch(0).down && !hands.pinch(1).down) {
             aimStyle = requestedAimStyle;
-            aim.Reset();
+            resetHandAim();
             sentAt = clickReleaseUntil = 0;
             heldOwner = -1;
         }
@@ -947,6 +958,10 @@ int main(int argc, char **argv) {
                     const auto &sample = *measured[inputSide];
                     const V knuckle = (Point(sample.p[5]) + Point(sample.p[9])) * 0.5;
                     input.ray = aimFromHand(sample, knuckle, now);
+                    if (input.ray && aimStyle == framehands::AimStyle::PointWithHand) {
+                        if (g.down) input.pinchRay = pinchAimHistory.BeforePinch(g.handId, g.beginNs);
+                        else rememberPointAim(*input.ray, sample, g);
+                    }
                     if (touchOn && sample.stereo && !g.down) {
                         input.fingertip = Point(sample.p[8]);
                         input.captureNs = sample.captureNs;
@@ -955,8 +970,9 @@ int main(int argc, char **argv) {
                 }
             }
             const auto menu = quickMenu.Step(anchor, viewer, input, now);
+            const auto &cursorRay = input.pinchRay ? input.pinchRay : input.ray;
             if (!quickMenu.IsOpen() || menu.toggleSteamVR) resetInteraction();
-            else if (menu.cursorDepth && input.ray) gazeDot.Place(*input.ray, *menu.cursorDepth, viewer);
+            else if (menu.cursorDepth && cursorRay) gazeDot.Place(*cursorRay, *menu.cursorDepth, viewer);
             else gazeDot.Hide();
             if (menu.toggleSteamVR) menuRequestedAt = now;
             continue;
@@ -1092,6 +1108,7 @@ int main(int argc, char **argv) {
                 releasePinch(now);
         }
         const bool holdingRelease = grabPose && grabPose->HoldingRelease(now);
+        const bool pointAiming = aimStyle == framehands::AimStyle::PointWithHand;
         int64_t newestPending = 0;
         for (int s = 0; s < 2; ++s) {
             const auto &g = hands.pinch(s);
@@ -1102,6 +1119,8 @@ int main(int argc, char **argv) {
                     pendingHand[s] = g.handId;
                     if (s == owner && sentHandId == g.handId && sentAt && now - sentAt < kAimLossHoldNs) {
                         heldAim = {sentLaser.origin, pointer_pose::Rotate(sentLaser.rotation, {0, 0, -1})};
+                        if (pointAiming)
+                            heldAim = pinchAimHistory.BeforePinch(g.handId, g.beginNs).value_or(heldAim);
                         heldOwner = s;
                     } else if (heldOwner == s) {
                         heldOwner = -1;
@@ -1135,7 +1154,7 @@ int main(int argc, char **argv) {
             heldOwner = -1;
             clickDragging = false;
             clickReleaseUntil = 0;
-            aim.Reset();
+            resetHandAim();
             grabPose.reset();
             sentAt = 0;
             owner = pick;
@@ -1165,9 +1184,16 @@ int main(int argc, char **argv) {
                     heldAim = liveAim;
                     heldOwner = owner;
                 }
-                if (heldOwner == owner && pressed && !clickDragging &&
-                    now - pressAt >= kClickHoldNs && AimMoved(heldAim, liveAim))
-                    clickDragging = true;
+                const auto wrist = [&](bool fitted) {
+                    if (fitted) return sample.fit ?
+                        WristRotation(Point(sample.wristForward), Point(sample.wristRight)) : std::nullopt;
+                    return WristFromLandmarks(sample);
+                };
+                const bool startingDrag = heldOwner == owner && pressed && !clickDragging &&
+                    (pointAiming ? g.down && grabPose &&
+                     pointDrag.Update(liveAim, wrist(grabUsesFittedWrist), pressAt, now) :
+                     now - pressAt >= kClickHoldNs && AimMoved(heldAim, liveAim));
+                if (startingDrag) clickDragging = true;
                 if (!pressed && !pending[owner] && now >= clickReleaseUntil) heldOwner = -1;
                 const bool holdClick = heldOwner == owner &&
                     (pending[owner] || (pressed && !clickDragging) ||
@@ -1175,17 +1201,15 @@ int main(int argc, char **argv) {
                 const auto &clickAim = holdClick ? heldAim : liveAim;
                 const PointerPose laser{clickAim.origin, AimRotation(clickAim.direction)};
                 PointerPose device = grabPose ? grabPose->Pose() : laser;
-                const auto wrist = [&](bool fitted) {
-                    if (fitted) return sample.fit ?
-                        WristRotation(Point(sample.wristForward), Point(sample.wristRight)) : std::nullopt;
-                    return WristFromLandmarks(sample);
-                };
-                if (grabPose && !holdingRelease && now - pressAt >= kGrabStartHoldNs) {
+                if (grabPose && !holdingRelease && (!pointAiming || clickDragging) &&
+                    now - pressAt >= kGrabStartHoldNs) {
                     // Keep the last wrist contribution if a sample is missing.
                     const auto trackedWrist = g.down && sample.id == grabHandId ?
                         wrist(grabUsesFittedWrist) : std::nullopt;
-                    device = grabPose->Step({knuckle, Position(captureHead), trackedWrist,
-                                             sample.captureNs, sample.stereo}, now);
+                    const GrabSample drag{knuckle, Position(captureHead), trackedWrist,
+                                          sample.captureNs, sample.stereo};
+                    if (pointAiming && startingDrag) grabPose.emplace(device, drag, now);
+                    device = grabPose->Step(drag, now);
                     if (debug && now >= nextGrabReport) {
                         ReportGrabPose(h.right, dashboard, grabPose->WristAngle(), sentRotation, poses);
                         nextGrabReport = now + 500'000'000ll;
@@ -1194,6 +1218,8 @@ int main(int argc, char **argv) {
                 SendPoses(fd, laser, device);
                 sentRotation = device.rotation;
                 sentLaser = laser; sentAt = now; sentHandId = sample.id;
+                if (pointAiming && !holdClick && !pressed && !holdingRelease)
+                    rememberPointAim(clickAim, sample, g);
                 showPointer(owner, now);
                 if (!holdingRelease) claimPointer(now);
                 if (touchOn && showing && !pressed && !pending[owner] && !grabPose)
@@ -1220,8 +1246,10 @@ int main(int argc, char **argv) {
                                 // use different axes. Keep one source per grab.
                                 const auto fitted = wrist(true);
                                 grabUsesFittedWrist = fitted.has_value();
+                                const auto pressWrist = fitted ? fitted : wrist(false);
+                                if (pointAiming) pointDrag.Begin(liveAim, pressWrist);
                                 grabPose.emplace(device, GrabSample{knuckle, Position(captureHead),
-                                                 fitted ? fitted : wrist(false), sample.captureNs, sample.stereo}, now);
+                                                 pressWrist, sample.captureNs, sample.stereo}, now);
                                 grabHandId = sample.id;
                                 nextGrabReport = 0;
                             }
