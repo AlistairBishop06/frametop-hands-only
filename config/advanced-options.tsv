@@ -1,5 +1,6 @@
 # Tab, key, label, default if absent from default.conf, input, services to reload
 Pointer	HANDS_FLOATING_POINTER	Pointer on floating windows	1	1|0	-
+Pointer	HANDS_AIM_STYLE	Aim Style	move	move|point	-
 Pointer	HANDS_QUICK_MENU_HAND	Quick menu hand	right	left|right	-
 Pointer	HANDS_PINCH_BEGIN	Pinch start distance (m)	0.025	.012:.035	-
 Pointer	HANDS_PINCH_END	Pinch release distance (m)	0.045	.025:.08	-

@@ -6,6 +6,13 @@ namespace framehands {
 
 enum class InteractionMode { Aim, Touch, Gaze };
 enum class GazeSource { Eyes, Head };
+enum class AimStyle { MoveHand, PointWithHand };
+
+inline constexpr char kAimStyleKey[] = "HANDS_AIM_STYLE";
+
+inline AimStyle ReadAimStyle() {
+    return ft_conf::Setting(kAimStyleKey, "move") == "point" ? AimStyle::PointWithHand : AimStyle::MoveHand;
+}
 
 inline GazeSource ReadGazeSource() {
     return ft_conf::Setting("HANDS_GAZE_SOURCE", "eyes") == "head" ? GazeSource::Head : GazeSource::Eyes;

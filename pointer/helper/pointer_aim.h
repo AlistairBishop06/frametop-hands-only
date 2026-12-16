@@ -17,6 +17,13 @@ inline std::optional<AimRay> HandRay(V knuckle, V shoulder) {
     return AimRay{knuckle + direction * 0.03, direction};
 }
 
+inline std::optional<AimRay> PalmRay(V knuckle, V palmForward) {
+    const double length = Length(palmForward);
+    if (!std::isfinite(length) || length < 0.02 || !std::isfinite(Length(knuckle))) return std::nullopt;
+    const V direction = palmForward * (1 / length);
+    return AimRay{knuckle + direction * 0.03, direction};
+}
+
 inline bool AimMoved(AimRay from, AimRay to) {
     // A small change in direction matters more than the same motion at
     // the ray's origin when aiming at a panel across the room.
@@ -30,7 +37,7 @@ public:
 
     std::optional<AimRay> Step(V knuckle, V head, V headRight, bool right,
                                uint32_t handId, bool stereo, int64_t captureNs, int64_t nowNs,
-                               int smoothness) {
+                               int smoothness, std::optional<V> palmForward = std::nullopt) {
         if (lastCaptureNs_ && captureNs == lastCaptureNs_ && handId == handId_)
             return Follow(nowNs, smoothness);
         const int64_t gap = captureNs - lastCaptureNs_;
@@ -54,7 +61,10 @@ public:
             if (distance > 0.16)
                 headAnchor_ = headAnchor_ + headDelta * ((1 - 0.16 / distance) * Alpha(3.0, dt));
         }
-        const auto raw = HandRay(knuckle, headAnchor_ + shoulderOffset_);
+        auto raw = palmForward ? PalmRay(knuckle, *palmForward) : std::nullopt;
+        if (!raw && palmForward && ray_ && !newAnchor && handId == handId_)
+            return Follow(nowNs, smoothness);
+        if (!raw) raw = HandRay(knuckle, headAnchor_ + shoulderOffset_);
         if (!raw) {
             Reset();
             return std::nullopt;

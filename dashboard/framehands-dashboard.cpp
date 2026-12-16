@@ -51,9 +51,9 @@ constexpr Box kTracking{56, 184, 1224, 376};
 constexpr Box kCalibration{886, 395, 1224, 449};
 constexpr Box kGestures{662, 395, 870, 449};
 constexpr Box kAdvanced{374, 395, 646, 449};
-constexpr Box kAdvancedReset{56, 1442, 422, 1522};
-constexpr Box kAdvancedCancel{740, 1442, 956, 1522};
-constexpr Box kAdvancedSave{972, 1442, 1224, 1522};
+constexpr Box kAdvancedReset{56, 1462, 422, 1542};
+constexpr Box kAdvancedCancel{740, 1462, 956, 1542};
+constexpr Box kAdvancedSave{972, 1462, 1224, 1542};
 constexpr Box kGazeField{768, 572, 1192, 612};
 constexpr Box kGazeHead{768, 616, 1192, 670};
 constexpr Box kGazeEyes{768, 670, 1192, 724};
@@ -507,6 +507,10 @@ void PaintAdvanced() {
         }
         if (option.key == "PERFORMANCE" && !value.empty())
             value[0] = char(std::toupper(static_cast<unsigned char>(value[0])));
+        if (option.key == framehands::kAimStyleKey) {
+            TextAt(84, box.y0 + 48, "Move your hand or tilt your wrist to aim.", 20, muted);
+            value = value == "point" ? "Point with hand" : "Move hand";
+        }
         if (option.key == framehands::kQuickMenuHandKey) {
             TextAt(84, box.y0 + 48, "Use your other hand to select.", 20, muted);
             value = framehands::QuickMenuAnchorSide(value) == 0 ? "Left hand" : "Right hand";
@@ -535,13 +539,13 @@ void PaintAdvanced() {
     const std::string status = !advanced.pending.empty() ? "Applying settings..." :
         advanced.HasQueuedPreview() ? "Preview queued..." :
         !advanced.error.empty() ? advanced.error : advanced.savedMessage;
-    TextAt(56, 1393, status.substr(0, 97), 23, advanced.error.empty() ? muted : RGB{244,190,105});
+    TextAt(56, 1547, status.substr(0, 97), 23, advanced.error.empty() ? muted : RGB{244,190,105});
     RoundRect(kAdvancedReset, 16, button);
     RoundRect(kAdvancedCancel, 16, button);
     RoundRect(kAdvancedSave, 16, advanced.Connected() && advanced.pending.empty() ? RGB{49,78,74} : button);
-    TextAt(82, 1462, "Reset to Default", 28, ink);
-    TextAt(799, 1462, "Cancel", 28, ink);
-    TextAt(1050, 1462, "Save", 28, teal);
+    TextAt(82, kAdvancedReset.y0 + 20, "Reset to Default", 28, ink);
+    TextAt(799, kAdvancedCancel.y0 + 20, "Cancel", 28, ink);
+    TextAt(1050, kAdvancedSave.y0 + 20, "Save", 28, teal);
 }
 
 void PaintGestures(bool failed) {

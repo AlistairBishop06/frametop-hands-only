@@ -69,6 +69,32 @@ static void CheckAim() {
     assert(Length(refound.direction - repeated.direction) < 0.035);
 }
 
+static void CheckPointWithHand() {
+    HandAim aim;
+    const V knuckle{0.17, -0.16, -0.52};
+    const V forward{0, 0, -0.08}, tilted{0.034, 0.02, -0.07};
+    int64_t now = 1'000'000'000;
+    const auto step = [&](V at, V palm, V head = {}, V headRight = {1, 0, 0}) {
+        now += 33'000'000;
+        return aim.Step(at, head, headRight, true, 1, true, now, now, 50, palm).value();
+    };
+    const auto initial = step(knuckle, forward);
+    const auto headMoved = step(knuckle, forward, {0.2, 0.1, 0}, {0, 0, 1});
+    assert(Length(headMoved.direction - initial.direction) < 1e-8);
+
+    const auto turned = step(knuckle, tilted);
+    assert(turned.direction.x > 0.2 && turned.direction.y > 0.1);
+    for (int i = 0; i < 12; ++i) step(knuckle, tilted);
+    const auto beforeLoss = step(knuckle, tilted);
+    assert(Length(beforeLoss.direction - tilted * (1 / Length(tilted))) < 0.001);
+    const auto lost = step(knuckle, {});
+    assert(Length(lost.direction - beforeLoss.direction) < 0.001);
+
+    const auto moved = step(knuckle + V{0.12, 0, 0}, tilted);
+    assert(moved.origin.x > turned.origin.x + 0.09);
+    assert(Length(moved.direction - beforeLoss.direction) < 0.001);
+}
+
 static void CheckGrabJitter(int cameraTicks) {
     const Quaternion neutral = Roll(0);
     const PointerPose start{{0, 0, 0}, neutral};
@@ -585,6 +611,7 @@ static void CheckDirectTouch() {
 
 int main() {
     CheckAim();
+    CheckPointWithHand();
     CheckGrabJitter(3);  // 30 Hz cameras
     CheckGrabJitter(6);  // 15 Hz cameras
     CheckGrab();

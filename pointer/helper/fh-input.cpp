@@ -557,6 +557,8 @@ int main(int argc, char **argv) {
     Controller controllers[vr::k_unMaxTrackedDeviceCount]{};
     bool floatPointer = handcut::Setting("HANDS_FLOATING_POINTER", "1") != "0";
     InteractionMode mode = ReadInteractionMode();
+    auto aimStyle = framehands::ReadAimStyle();
+    auto requestedAimStyle = aimStyle;
     auto gazeSource = framehands::ReadGazeSource();
     bool touchOn = mode == InteractionMode::Touch;
     bool touchDebug = handcut::Setting("HANDS_TOUCH_DEBUG", "0") == "1";
@@ -566,6 +568,19 @@ int main(int argc, char **argv) {
         return std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
     };
     int smoothness = pointerSmoothness();
+    const auto aimFromHand = [&](const handcut::Hand &sample, V knuckle, int64_t now) {
+        const auto &head = hands.captureHead();
+        const V headRight{head.m[0][0], head.m[1][0], head.m[2][0]};
+        std::optional<V> palmForward;
+        if (aimStyle == framehands::AimStyle::PointWithHand) {
+            // Use the base of each finger so curling the index to pinch cannot steer the beam.
+            const V palmFront = (Point(sample.p[5]) + Point(sample.p[9]) +
+                                 Point(sample.p[13]) + Point(sample.p[17])) * 0.25;
+            palmForward = palmFront - Point(sample.p[0]);
+        }
+        return aim.Step(knuckle, Position(head), headRight, sample.right, sample.id, sample.stereo,
+                        sample.captureNs, now, smoothness, palmForward);
+    };
     const auto gazeRay = [&](AimRay head, int64_t now) {
         if (gazeSource != framehands::GazeSource::Eyes) return head;
         const auto ray = gazeAim.Step(head, eyeInput.Read(head), now);
@@ -777,6 +792,7 @@ int main(int argc, char **argv) {
         }
         if (settings.Changed(now)) {
             floatPointer = handcut::Setting("HANDS_FLOATING_POINTER", "1") != "0";
+            requestedAimStyle = framehands::ReadAimStyle();
             const auto selection = ReadInteractionMode();
             const bool newInteraction = framehands::InteractionEnabled();
             if (selection != mode || newInteraction != interactionEnabled) {
@@ -849,6 +865,13 @@ int main(int argc, char **argv) {
         } else if (dashboard && !wasDashboard && showing) claimAt = now + 180'000'000ll;
         wasDashboard = dashboard;
         const bool fresh = poses[0].bPoseIsValid && hands.Update(poses[0].mDeviceToAbsoluteTracking, now);
+        if (aimStyle != requestedAimStyle && !pressed && !grabPose && !pending[0] && !pending[1] &&
+            !hands.pinch(0).down && !hands.pinch(1).down) {
+            aimStyle = requestedAimStyle;
+            aim.Reset();
+            sentAt = clickReleaseUntil = 0;
+            heldOwner = -1;
+        }
         const handcut::Hand *side[2]{};
         const handcut::Hand *measured[2]{};
         if (fresh) for (const auto &h : hands.shown()) side[h.right ? 1 : 0] = &h;
@@ -923,11 +946,8 @@ int main(int argc, char **argv) {
                     if (head) input.ray = gazeRay(*head, now);
                 } else {
                     const auto &sample = *measured[inputSide];
-                    const auto &captureHead = hands.captureHead();
                     const V knuckle = (Point(sample.p[5]) + Point(sample.p[9])) * 0.5;
-                    const V headRight{captureHead.m[0][0], captureHead.m[1][0], captureHead.m[2][0]};
-                    input.ray = aim.Step(knuckle, Position(captureHead), headRight, sample.right, sample.id,
-                                         sample.stereo, sample.captureNs, now, smoothness);
+                    input.ray = aimFromHand(sample, knuckle, now);
                     if (touchOn && sample.stereo && !g.down) {
                         input.fingertip = Point(sample.p[8]);
                         input.captureNs = sample.captureNs;
@@ -1131,9 +1151,7 @@ int main(int argc, char **argv) {
             const auto &g = hands.pinch(owner);
             const auto &captureHead = hands.captureHead();
             const V knuckle = (Point(sample.p[5])+Point(sample.p[9])) * 0.5;
-            const V headRight{captureHead.m[0][0], captureHead.m[1][0], captureHead.m[2][0]};
-            const auto handAim = aim.Step(knuckle, Position(captureHead), headRight, sample.right,
-                                         sample.id, sample.stereo, sample.captureNs, now, smoothness);
+            const auto handAim = aimFromHand(sample, knuckle, now);
             if (handAim) {
                 const auto &liveAim = *handAim;
                 if (pending[owner] && (now - pending[owner] >= kPendingTimeoutNs ||

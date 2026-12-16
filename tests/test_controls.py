@@ -66,22 +66,33 @@ class ControlTests(unittest.TestCase):
                 ctl.assert_not_called()
                 yield "preview\tHANDS_PINCH_BEGIN\t0.5\n"
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.032")
+                yield "preview\tHANDS_AIM_STYLE\tpoint\n"
+                self.assertEqual(cli.config()["HANDS_AIM_STYLE"], "point")
+                self.assertEqual(cli.CONFIG.read_text(), saved)
+                ctl.assert_not_called()
                 yield "cancel\n"
                 self.assertEqual(cli.CONFIG.read_text(), saved)
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.021")
+                self.assertNotIn("HANDS_AIM_STYLE", cli.config())
                 yield "reset\n"
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.025")
+                self.assertEqual(cli.advanced_options()["HANDS_AIM_STYLE"][0], "move")
                 self.assertEqual(cli.config()["HANDS_VIEW_COLOUR"], "blue")
                 self.assertEqual(cli.CONFIG.read_text(), saved)
+                yield "preview\tHANDS_AIM_STYLE\tpoint\n"
                 yield "save\n"
                 self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_PINCH_BEGIN"], "0.025")
+                self.assertEqual(cli.read_config(cli.CONFIG)["HANDS_AIM_STYLE"], "point")
                 self.assertIn("# keep this comment", cli.CONFIG.read_text())
+                yield "reset\n"
+                self.assertEqual(cli.config()["HANDS_AIM_STYLE"], "move")
                 yield "preview\tHANDS_PINCH_BEGIN\t0.03\n"
                 self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.03")
 
             with patch.object(cli.sys, "stdin", commands()):
                 cli.advanced_session()
             self.assertEqual(cli.config()["HANDS_PINCH_BEGIN"], "0.025")
+            self.assertEqual(cli.config()["HANDS_AIM_STYLE"], "point")
             self.assertFalse((cli.RUN / "advanced-preview").exists())
             self.assertIn("error\tHANDS_PINCH_BEGIN", replies.getvalue())
 
