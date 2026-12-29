@@ -511,6 +511,14 @@ void PaintAdvanced() {
             TextAt(84, box.y0 + 48, "Move your hand or tilt your wrist to aim.", 20, muted);
             value = value == "point" ? "Point with hand" : "Move hand";
         }
+        if (option.key == framehands::kInteractionEnabledKey) {
+            TextAt(84, box.y0 + 48, "Show tracked hands without responding to gestures.", 20, muted);
+            value = value == "0" ? "Disabled" : "Enabled";
+        }
+        if (option.key == framehands::kTrackedHandsKey) {
+            TextAt(84, box.y0 + 48, "Choose which hand overlays and gestures are active.", 20, muted);
+            value = value == "left" ? "Left hand" : value == "right" ? "Right hand" : "Both hands";
+        }
         if (option.key == framehands::kQuickMenuHandKey) {
             TextAt(84, box.y0 + 48, "Use your other hand to select.", 20, muted);
             value = framehands::QuickMenuAnchorSide(value) == 0 ? "Left hand" : "Right hand";

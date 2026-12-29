@@ -45,6 +45,7 @@
 //                             second) -> "ok" and a line each: "<CLOCK_MONOTONIC ns> <3x4 row-major,
 //                             standing universe>" (for diagnostic capture)
 #include "../config/ft_conf.h"
+#include "../config/interaction_mode.h"
 #include "../config/ftsock.h"
 #include "gpuctx.h"
 #include "handcut.h"
@@ -1345,6 +1346,7 @@ int main(int argc, char **argv) {
     // between the tracking's frames and past them (handhold.h): HANDS_VIEW_SMOOTH=0 draws each frame as it
     // comes, and a hand only while it's tracked; HANDS_VIEW_HOLD seconds a lost hand stays (3)
     bool smooth = handcut::Setting("HANDS_VIEW_SMOOTH", "1") != "0";
+    const auto isTrackedSide = [](bool right) { return framehands::HandTracked(right); };
     handhold::Params holdK;
     holdK.holdS = std::clamp(std::atof(handcut::Setting("HANDS_VIEW_HOLD", "3").c_str()), 0.0, 30.0);
     ft_conf::Watch settings;
@@ -1501,6 +1503,9 @@ int main(int argc, char **argv) {
             }
         } else if (hp.bPoseIsValid && (!roomOn || look.inRoom) && hands.Update(head, now)) {
             shown = hands.shown();
+            shown.erase(std::remove_if(shown.begin(), shown.end(), [&](const auto &hand) {
+                return !isTrackedSide(hand.right);
+            }), shown.end());
             if (smooth)
                 for (auto &hand : shown)
                     if (hand.umePose)

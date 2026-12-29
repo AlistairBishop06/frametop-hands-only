@@ -9,6 +9,16 @@ enum class GazeSource { Eyes, Head };
 enum class AimStyle { MoveHand, PointWithHand };
 
 inline constexpr char kAimStyleKey[] = "HANDS_AIM_STYLE";
+inline constexpr char kInteractionEnabledKey[] = "HANDS_INTERACTION_ENABLED";
+inline constexpr char kTrackedHandsKey[] = "HANDS_TRACKED_HANDS";
+
+enum class TrackedHands { Both, Left, Right };
+
+inline bool HandTracked(bool right) {
+    const auto selection = ft_conf::Setting(kTrackedHandsKey, "both");
+    return selection == "both" || (selection == "right" && right) ||
+           (selection == "left" && !right);
+}
 
 inline AimStyle ReadAimStyle() {
     return ft_conf::Setting(kAimStyleKey, "move") == "point" ? AimStyle::PointWithHand : AimStyle::MoveHand;
@@ -23,6 +33,7 @@ inline bool TwoFistMenuEnabled() {
 }
 
 inline bool InteractionEnabled() {
+    if (ft_conf::Setting(kInteractionEnabledKey, "1") == "0") return false;
     const auto mode = ft_conf::Setting("HANDS_INTERACTION_MODE", "");
     return mode == "aim" || mode == "touch" || mode == "gaze" ||
            ft_conf::Setting("GESTURE_INPUT", "0") == "1" || ft_conf::Setting("HANDS_TOUCH", "0") == "1";

@@ -807,11 +807,13 @@ int main(int argc, char **argv) {
             const bool newInteraction = framehands::InteractionEnabled();
             if (selection != mode || newInteraction != interactionEnabled) {
                 if (!menuRequestedAt) resetInteraction();
+                else if (!newInteraction) stopMenu();
                 directTouch.Reset(fd);
                 touchingPanel = false;
                 mode = selection;
                 interactionEnabled = newInteraction;
                 touchOn = mode == InteractionMode::Touch;
+                if (!interactionEnabled && quickMenu.IsOpen()) quickMenu.Close();
                 nextOverlayScan = nextGazeScene = nextGazeSurfaces = 0;
             }
             const bool newTwoFistMenu = framehands::TwoFistMenuEnabled();
@@ -834,6 +836,12 @@ int main(int argc, char **argv) {
             touchSound = handcut::Setting("HANDS_TOUCH_SOUND", "0") == "1";
             debug = handcut::Setting("DEBUG", "0") == "1";
             smoothness = pointerSmoothness();
+            if (quickMenu.IsOpen() &&
+                (!framehands::HandTracked(quickMenu.AnchorSide() == 1) ||
+                 !framehands::HandTracked(quickMenu.AnchorSide() == 0))) {
+                quickMenu.Close();
+                resetInteraction();
+            }
             auto extra = handcut::Setting("HANDS_TOUCH_OVERLAY_KEYS", "");
             if (extra != extraOverlayKeys) {
                 extraOverlayKeys = std::move(extra);
@@ -884,8 +892,10 @@ int main(int argc, char **argv) {
         }
         const handcut::Hand *side[2]{};
         const handcut::Hand *measured[2]{};
-        if (fresh) for (const auto &h : hands.shown()) side[h.right ? 1 : 0] = &h;
-        if (fresh) for (const auto &h : hands.seen()) measured[h.right ? 1 : 0] = &h;
+        if (fresh) for (const auto &h : hands.shown())
+            if (framehands::HandTracked(h.right)) side[h.right ? 1 : 0] = &h;
+        if (fresh) for (const auto &h : hands.seen())
+            if (framehands::HandTracked(h.right)) measured[h.right ? 1 : 0] = &h;
         if (twoFistMenu) {
             const auto &left = hands.grip(0), &right = hands.grip(1);
             const auto gripId = [&](int s) {
