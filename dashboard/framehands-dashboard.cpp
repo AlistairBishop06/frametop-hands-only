@@ -1139,6 +1139,8 @@ int main(int argc, char **argv) {
     }
     vr::VROverlay()->SetOverlayWidthInMeters(mainOverlay, 1.8f);
     vr::VROverlay()->SetOverlayInputMethod(mainOverlay, vr::VROverlayInputMethod_Mouse);
+    vr::VROverlay()->SetOverlayFlag(mainOverlay, vr::VROverlayFlags_SendVRDiscreteScrollEvents, true);
+    vr::VROverlay()->SetOverlayFlag(mainOverlay, vr::VROverlayFlags_SendVRSmoothScrollEvents, true);
     const auto clickStabilization = vr::VROverlay()->SetOverlayFlag(
         mainOverlay, vr::VROverlayFlags_EnableClickStabilization, true);
     if (clickStabilization != vr::VROverlayError_None)
@@ -1276,12 +1278,13 @@ int main(int argc, char **argv) {
                 if (!hiddenSince) hiddenSince = std::chrono::steady_clock::now();
                 continue;
             }
-            if (advanced.open && event.eventType == vr::VREvent_MouseWheel) {
+            if (advanced.open && (event.eventType == vr::VREvent_ScrollDiscrete ||
+                                  event.eventType == vr::VREvent_ScrollSmooth)) {
                 const auto rows = advanced.Rows();
                 ClampAdvancedScroll(rows.size());
-                const int delta = event.data.scroll.ydelta;
+                const float delta = event.data.scroll.ydelta;
                 if (delta) {
-                    const size_t step = std::max<size_t>(1, size_t(std::abs(delta)));
+                    const size_t step = std::max<size_t>(1, size_t(std::ceil(std::abs(delta))));
                     if (delta > 0) advancedScroll = advancedScroll > step ? advancedScroll - step : 0;
                     else advancedScroll = std::min(AdvancedMaxScroll(rows.size()), advancedScroll + step);
                     redraw();
