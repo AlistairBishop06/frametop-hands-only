@@ -19,8 +19,10 @@ class ControlTests(unittest.TestCase):
     def test_hand_model_gallery_matches_presets_and_saves_without_restarting(self):
         models = [line.split("\t", 1)[0] for line in (ROOT / "config/hand-models.tsv").read_text().splitlines()]
         self.assertEqual(len(models), len(set(models)))
-        self.assertEqual(set(models), {"asset", "babylon", "mrtk3", "godot", "mrtk2", "robot", "capsules",
-                                      "valve", "ultraleap", "oculus", "sharpa", "wireframe", "neon", "fingerless"})
+        self.assertEqual(set(models), {
+            "asset", "babylon", "mrtk3", "godot", "mrtk2", "robot", "capsules", "valve",
+            "ultraleap", "oculus", "sharpa", "wireframe", "neon", "fingerless", "golf",
+        })
         previews = (ROOT / "dashboard/assets/hand-model-previews.rgb").read_bytes()
         tile_size = 160 * 150 * 3
         self.assertEqual(len(previews), len(models) * tile_size)
