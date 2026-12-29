@@ -10,6 +10,7 @@ FrameHands' overlay draws your hands with one of these (`HANDS_VIEW_MODEL` in `~
 | `godot` | [godot/](godot/README.md) | Godot XR Tools' hands, by DigitalN8m4r3 (Miodrag Sejic) | CC0 1.0 | 1764, 3052 |
 | `mrtk2` | [mrtk2/](mrtk2/README.md) | MRTK2's rigged hand | MIT, (c) Microsoft Corporation | 1334, 2664 |
 | `valve` | [valve/](valve/README.md) | Valve's textured VR gloves | BSD-3-Clause, (c) Valve Corporation | 3028 vertices |
+| `golf` | [golf/](golf/README.md) | MONSTRE Golf Gloves MFS-102 by michael45862922 | CC BY 4.0 (attribution) | decimated, rigged glove mesh |
 | `ultraleap` | [ultraleap/](ultraleap/README.md) | Ultraleap's low-poly rigged hands | Apache-2.0, (c) Ultraleap Limited | 808 triangles |
 | `oculus` | [oculus/](oculus/README.md) | WebXR Input Profiles' `oculus-hand` | MIT | 1360 vertices |
 | `sharpa` | [sharpa/](sharpa/README.md) | Sharpa Wave from MuJoCo Menagerie | Apache-2.0 | Simplified mechanical pieces |

@@ -1343,12 +1343,16 @@ int main(int argc, char **argv) {
         std::fprintf(stderr, "HANDS_ROOMVIEW: auto, on or off; taking auto\n");
     room.SetForce(force);
     handcut::Hands hands;
-    // between the tracking's frames and past them (handhold.h): HANDS_VIEW_SMOOTH=0 draws each frame as it
-    // comes, and a hand only while it's tracked; HANDS_VIEW_HOLD seconds a lost hand stays (3)
+    // between tracking frames and past them (handhold.h): HANDS_VIEW_SMOOTH=0 draws each frame as it
+    // comes. HANDS_VIEW_HOLD_LOST=0 removes a hand immediately; otherwise HANDS_VIEW_HOLD seconds it stays.
     bool smooth = handcut::Setting("HANDS_VIEW_SMOOTH", "1") != "0";
     const auto isTrackedSide = [](bool right) { return framehands::HandTracked(right); };
     handhold::Params holdK;
-    holdK.holdS = std::clamp(std::atof(handcut::Setting("HANDS_VIEW_HOLD", "3").c_str()), 0.0, 30.0);
+    const auto lostHandHoldSeconds = [] {
+        if (handcut::Setting("HANDS_VIEW_HOLD_LOST", "1") == "0") return 0.0;
+        return std::clamp(std::atof(handcut::Setting("HANDS_VIEW_HOLD", "3").c_str()), 0.0, 30.0);
+    };
+    holdK.holdS = lostHandHoldSeconds();
     ft_conf::Watch settings;
     handmesh::Mesh mesh;
     handskin::Bones bones;
@@ -1403,7 +1407,7 @@ int main(int argc, char **argv) {
                 smooth = newSmooth;
                 for (Side &s : sides) s.lookDirty = true;
             }
-            holdK.holdS = std::clamp(std::atof(handcut::Setting("HANDS_VIEW_HOLD", "3").c_str()), 0.0, 30.0);
+            holdK.holdS = lostHandHoldSeconds();
             const int level = std::clamp(std::atoi(handcut::Setting("HANDS_SMOOTHNESS", "50").c_str()), 0, 100);
             holdK.blendMinMs = 5.0 + 0.22 * level;
             holdK.blendMaxMs = 35.0 + 1.3 * level;

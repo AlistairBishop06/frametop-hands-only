@@ -106,6 +106,8 @@ MODELS = [
      lambda s: mrtk2_names(s),
      {}),
     ("valve", "valve", ("left.glb", "right.glb"), openxr_names, {"Palm_{s}": "wrist"}),
+    # MONSTRE Golf Gloves MFS-102 (CC BY 4.0); unrigged source prepared as a hand mesh.
+    ("golf", "golf", ("mirror", "right.glb"), lambda s: webxr_names(), {}),
     ("ultraleap", "ultraleap", ("left.glb", "right.glb"), lambda s: webxr_names(), {}),
     ("oculus", "oculus", ("left.glb", "right.glb"), lambda s: webxr_names(), {}),
     ("sharpa", "sharpa", ("mirror", "right.glb"), lambda s: webxr_names(), {}),
@@ -113,7 +115,7 @@ MODELS = [
 ]
 
 # Runtime colour maps use RGBA8 square textures downscaled during model preparation.
-TEXTURE_SIZE = {"valve": 512, "sharpa": 2}
+TEXTURE_SIZE = {"valve": 512, "sharpa": 2, "golf": 512}
 
 def read_glb(path):
     data = open(path, "rb").read()

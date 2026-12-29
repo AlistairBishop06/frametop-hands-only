@@ -17,9 +17,9 @@ https://github.com/user-attachments/assets/16417a40-1960-4fb9-8dd4-6f234cd88a0f
 - **Gestures** can open a quick menu when you hold both fists for about a second. Choose what appears under **Quick menu options** and which hand holds it under **Advanced Options → Pointer**. Use your other hand to select.
 - **Calibrate hands** saves a personal fit for each hand and pauses hand input during capture. Use a controller to continue or cancel.
 - **Tracking backend** defaults to bundled UmeTrack with the Quality preset. UmeTrack is available for noncommercial use. Quest 3 can use local model files. Mercury and Legacy provide fallbacks. [Model setup](hands/README.md#use-quest-3-or-umetrack-models)
-- **Hand Visuals** offers a gallery of hand models, eight colours, adjustable smoothing, and a visibility toggle.
+- **Hand Visuals** offers a gallery of hand models, including Monstre golf gloves, eight colours, adjustable smoothing, and a visibility toggle.
 - **Pause During VR Games** automatically pauses tracking in supported local VR games.
-- **Advanced Options** previews tracking, camera, visual, and diagnostic settings before you save them.
+- **Advanced Options** previews tracking, camera, visual, and diagnostic settings before you save them. Choose whether hands stay visible briefly after tracking is lost or disappear immediately.
 
 Hand input is for SteamVR menus and panels.
 

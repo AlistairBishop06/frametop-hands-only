@@ -28,7 +28,7 @@ struct Model {
     int textureSize;    // side of the optional RGBA8 colour maps
 };
 
-constexpr int kModels = 10;
+constexpr int kModels = 11;
 extern const Model kModel[kModels];
 
 }  // namespace handasset

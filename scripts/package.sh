@@ -39,6 +39,8 @@ cp "$root/dashboard/build/framehands-dashboard" "$tmp/dashboard/build/"
 cp "$root/dashboard/assets/InterVariable.ttf" "$root/dashboard/assets/Inter-LICENSE.txt" "$tmp/dashboard/assets/"
 cp "$root/dashboard/assets/hand-model-previews.rgb" "$tmp/dashboard/assets/"
 cp -a "$root/renderer/assets/hands" "$tmp/renderer/assets/"
+# The original Sketchfab export is kept in the repository for asset regeneration, not needed at runtime.
+rm -f "$tmp/renderer/assets/hands/golf/source.glb"
 cp "$root/pointer/build/fh-input" "$root/pointer/build/driver_fh_pointer.so" "$tmp/pointer/build/"
 cp "$root/pointer/build/touch.wav" "$tmp/pointer/build/"
 cp -a "$root/pointer/actions" "$tmp/pointer/"
@@ -71,6 +73,7 @@ for required in install.sh framehands .framehands-source-commit .framehands-rele
     renderer/build/framehands-view dashboard/build/framehands-dashboard dashboard/assets/InterVariable.ttf dashboard/assets/Inter-LICENSE.txt dashboard/assets/hand-model-previews.rgb \
     pointer/build/fh-input pointer/build/driver_fh_pointer.so pointer/build/touch.wav pointer/actions/eye-gaze.json pointer/actions/bindings-frame-hmd.json \
     renderer/assets/hands/valve/left.rgba renderer/assets/hands/valve/right.rgba \
+    renderer/assets/hands/golf/left.rgba renderer/assets/hands/golf/right.rgba \
     renderer/assets/hands/sharpa/left.rgba renderer/assets/hands/sharpa/right.rgba \
     pointer/driver/fh_pointer/bin/linuxarm64/driver_fh_pointer.so \
     pointer/driver/fh_pointer/driver.vrdrivermanifest config/default.conf config/advanced-options.tsv config/hand-models.tsv \

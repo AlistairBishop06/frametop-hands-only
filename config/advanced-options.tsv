@@ -33,6 +33,7 @@ Visuals	HANDS_VIEW_STYLE	Hand overlay style	ghost	ghost|solid	-
 Visuals	HANDS_VIEW_ROOMVIEW	Draw hands over Room View	1	1|0	-
 Visuals	HANDS_ROOMVIEW	Room View detection	auto	auto|on|off	-
 Visuals	HANDS_VIEW_SMOOTH	Interpolate the hand overlay	1	1|0	-
+Visuals	HANDS_VIEW_HOLD_LOST	Keep hands visible briefly after tracking is lost	1	1|0	-
 Visuals	HANDS_VIEW_HOLD	Hold a lost hand overlay (s)	3	0:30	-
 Other	AUTO_RECOVER	Automatically recover stalled tracking	1	1|0	watchdog
 Other	DEBUG	Verbose service diagnostics	0	0|1	camd,track,view

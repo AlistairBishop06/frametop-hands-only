@@ -430,6 +430,18 @@ std::optional<int> advancedRate;
 
 enum class TutorialStep { Off, Welcome, Tracking, Calibration, Options, Smoothness, Colour, Models, QuickMenu, Done };
 TutorialStep tutorial = TutorialStep::Off;
+size_t advancedScroll = 0;
+bool advancedScrollDrag = false;
+constexpr size_t kAdvancedVisibleRows = 10;
+constexpr Box kAdvancedScrollTrack{1232, 253, 1244, 1395};
+
+size_t AdvancedMaxScroll(size_t rows) {
+    return rows > kAdvancedVisibleRows ? rows - kAdvancedVisibleRows : 0;
+}
+
+void ClampAdvancedScroll(size_t rows) {
+    advancedScroll = std::min(advancedScroll, AdvancedMaxScroll(rows));
+}
 
 std::filesystem::path TutorialMarker() {
     const auto configDir = hand_calibration::Profile().parent_path();
@@ -476,9 +488,10 @@ void PaintAdvanced() {
         TextAt(box.x0 + 21, box.y0 + 16, advanced.tabs[i], 27, i == advanced.tab ? teal : ink);
     }
     const auto rows = advanced.Rows();
-    for (size_t i = 0; i < rows.size(); ++i) {
+    ClampAdvancedScroll(rows.size());
+    for (size_t i = advancedScroll; i < std::min(rows.size(), advancedScroll + kAdvancedVisibleRows); ++i) {
         const auto &option = *rows[i];
-        const auto box = AdvancedValueBox(i);
+        const auto box = AdvancedValueBox(i - advancedScroll);
         const auto choices = option.Choices();
         RoundRect({56, box.y0 - 19, 1224, box.y1 + 21}, 18, {26,34,39});
         TextAt(84, box.y0 + 13, option.label, 27, ink);
@@ -537,12 +550,21 @@ void PaintAdvanced() {
             TextAt(box.x0 + 87, box.y0 + 14, value, 26, teal);
         }
     }
-    if (const auto box = ReplayTutorialBox(rows.size())) {
+    if (rows.size() >= advancedScroll && rows.size() - advancedScroll < kAdvancedVisibleRows)
+    if (const auto box = ReplayTutorialBox(rows.size() - advancedScroll)) {
         RoundRect({56, box->y0 - 19, 1224, box->y1 + 21}, 18, {26,34,39});
         TextAt(84, box->y0, "Replay tutorial", 27, ink);
         TextAt(84, box->y0 + 40, "Save any changes you want to keep before replaying.", 21, muted);
         RoundRect(*box, 14, button);
         TextAt(box->x0 + 22, box->y0 + 13, "Replay", 26, teal);
+    }
+    if (AdvancedMaxScroll(rows.size())) {
+        RoundRect(kAdvancedScrollTrack, 6, {47,59,65});
+        const int trackHeight = kAdvancedScrollTrack.y1 - kAdvancedScrollTrack.y0;
+        const int thumbHeight = std::max(74, int(trackHeight * float(kAdvancedVisibleRows) / float(rows.size())));
+        const int travel = trackHeight - thumbHeight;
+        const int top = kAdvancedScrollTrack.y0 + int(travel * advancedScroll / AdvancedMaxScroll(rows.size()));
+        RoundRect({kAdvancedScrollTrack.x0, top, kAdvancedScrollTrack.x1, top + thumbHeight}, 6, teal);
     }
     const std::string status = !advanced.pending.empty() ? "Applying settings..." :
         advanced.HasQueuedPreview() ? "Preview queued..." :
@@ -995,7 +1017,10 @@ std::optional<Box> TouchButtonAt(float x, float y, bool enabled, bool failed) {
     if (advanced.open) {
         for (auto box : {kAdvancedReset, kAdvancedCancel, kAdvancedSave}) if (box.Contains(x, y)) return box;
         const auto rows = advanced.Rows();
-        for (size_t i = 0; i < rows.size(); ++i) if (AdvancedValueBox(i).Contains(x, y)) return AdvancedValueBox(i);
+        ClampAdvancedScroll(rows.size());
+        for (size_t i = advancedScroll; i < std::min(rows.size(), advancedScroll + kAdvancedVisibleRows); ++i)
+            if (AdvancedValueBox(i - advancedScroll).Contains(x, y)) return AdvancedValueBox(i - advancedScroll);
+        if (AdvancedMaxScroll(rows.size()) && kAdvancedScrollTrack.Contains(x, y)) return kAdvancedScrollTrack;
         return {};
     }
     for (auto box : {kTracking, kVisuals, kGamePause, kAdvanced, kCalibration, kGestures, kHandModels, kStable, kDev, kUpdate})
@@ -1251,6 +1276,31 @@ int main(int argc, char **argv) {
                 if (!hiddenSince) hiddenSince = std::chrono::steady_clock::now();
                 continue;
             }
+            if (advanced.open && event.eventType == vr::VREvent_MouseWheel) {
+                const auto rows = advanced.Rows();
+                ClampAdvancedScroll(rows.size());
+                const int delta = event.data.scroll.ydelta;
+                if (delta) {
+                    const size_t step = std::max<size_t>(1, size_t(std::abs(delta)));
+                    if (delta > 0) advancedScroll = advancedScroll > step ? advancedScroll - step : 0;
+                    else advancedScroll = std::min(AdvancedMaxScroll(rows.size()), advancedScroll + step);
+                    redraw();
+                }
+                continue;
+            }
+            if (advancedScrollDrag && event.eventType == vr::VREvent_MouseMove) {
+                const auto rows = advanced.Rows();
+                const float y = H - event.data.mouse.y;
+                const float t = std::clamp((y - kAdvancedScrollTrack.y0) /
+                    float(kAdvancedScrollTrack.y1 - kAdvancedScrollTrack.y0), 0.0f, 1.0f);
+                advancedScroll = size_t(std::lround(t * AdvancedMaxScroll(rows.size())));
+                redraw();
+                continue;
+            }
+            if (advancedScrollDrag && event.eventType == vr::VREvent_MouseButtonUp) {
+                advancedScrollDrag = false;
+                continue;
+            }
             if (advancedRate && event.eventType == vr::VREvent_MouseMove) {
                 const int value = RateAt(event.data.mouse.x);
                 if (value != *advancedRate && std::chrono::steady_clock::now() >= nextSliderDraw) {
@@ -1324,18 +1374,26 @@ int main(int argc, char **argv) {
                 if (advanced.open) {
                     if (advancedRate || !advanced.pending.empty() || !advanced.editing.empty()) continue;
                     const auto rows = advanced.Rows();
-                    const auto replay = ReplayTutorialBox(rows.size());
+                    ClampAdvancedScroll(rows.size());
+                    const auto replay = rows.size() >= advancedScroll && rows.size() - advancedScroll < kAdvancedVisibleRows
+                        ? ReplayTutorialBox(rows.size() - advancedScroll) : std::nullopt;
                     if (replay && replay->Contains(x, y)) {
                         replayAfterCancel = true;
                         advanced.Cancel();
                     } else if (kClose.Contains(x, y) || kAdvancedCancel.Contains(x, y)) advanced.Cancel();
                     else if (kAdvancedReset.Contains(x, y)) advanced.Reset();
                     else if (kAdvancedSave.Contains(x, y)) advanced.Save();
+                    else if (AdvancedMaxScroll(rows.size()) && kAdvancedScrollTrack.Contains(x, y)) {
+                        advancedScrollDrag = true;
+                        const float t = std::clamp((y - kAdvancedScrollTrack.y0) /
+                            float(kAdvancedScrollTrack.y1 - kAdvancedScrollTrack.y0), 0.0f, 1.0f);
+                        advancedScroll = size_t(std::lround(t * AdvancedMaxScroll(rows.size())));
+                    }
                     else {
                         for (size_t i = 0; i < advanced.tabs.size(); ++i)
-                            if (AdvancedTabBox(i).Contains(x, y)) advanced.tab = i;
-                        for (size_t i = 0; i < rows.size() && advanced.Connected(); ++i) {
-                            const Box box = AdvancedValueBox(i);
+                            if (AdvancedTabBox(i).Contains(x, y) && advanced.tab != i) advanced.tab = i, advancedScroll = 0;
+                        for (size_t i = advancedScroll; i < std::min(rows.size(), advancedScroll + kAdvancedVisibleRows) && advanced.Connected(); ++i) {
+                            const Box box = AdvancedValueBox(i - advancedScroll);
                             if (!box.Contains(x, y)) continue;
                             const auto &option = *rows[i];
                             if (option.key == framehands::kTrackingRateKey) {
@@ -1413,6 +1471,7 @@ int main(int argc, char **argv) {
                 }
                 if (kAdvanced.Contains(x, y) && advanced.StartingAllowed()) {
                     gazeDropdown = false;
+                    advancedScroll = 0;
                     advanced.Open(AppRoot(), Cli().string());
                     redraw();
                     continue;
